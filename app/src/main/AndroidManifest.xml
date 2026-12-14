@@ -1,0 +1,18 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Not a standalone application: no broadcast receivers, providers or permissions. -->
+    <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
+    <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:description="@string/module_description"
+        android:icon="@drawable/ic_module"
+        android:label="@string/app_name">
+        <!-- A removal marker, not a provider. check_module also checks the merged binary XML. -->
+        <!--suppress ExportedContentProvider -->
+        <provider tools:node="removeAll" />
+        <receiver tools:node="removeAll" />
+    </application>
+</manifest>
