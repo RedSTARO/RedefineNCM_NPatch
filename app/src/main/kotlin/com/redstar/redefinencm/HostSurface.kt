@@ -37,6 +37,7 @@ internal class HostSurface(
     private val decor = activity.window.decorView as FrameLayout
     private val bars = HostBars(activity)
     private var dock: ModuleLayer? = null
+    private var entry: ModuleLayer? = null
     private var panel: PlayerWindow? = null
     private var priorOrientation: Int? = null
     private var closed = false
@@ -114,22 +115,16 @@ internal class HostSurface(
         if (closed || kind == SurfaceKind.PLAYER) return
         guarded {
             if (panel != null || unsafeToCover()) return@guarded removeDock()
-            if (kind == SurfaceKind.SETTINGS) {
-                val size = (52 * dp).roundToInt()
-                @Suppress("DEPRECATION")
-                val bottom = (decor.rootWindowInsets?.stableInsetBottom ?: 0) + (16 * dp).roundToInt()
-                val layer = dock ?: ModuleLayer(activity, resources, onFailure).also { new ->
-                    dock = new
-                    new.render { SettingsEntry(::openSettings) }
-                }
-                layer.dock(decor, size, size, bottom, (16 * dp).roundToInt())
-                return@guarded
-            }
+            if (kind == SurfaceKind.SETTINGS) return@guarded showEntry()
             val candidates = bars.scan()
             tabs = if (options.navigation) candidates else emptyList()
             showMini = options.mini && bars.hasMini && track?.sample?.media != null &&
                 (options.player || bars.canOpenNative)
-            if (tabs.isEmpty() && !showMini) return@guarded removeDock()
+            if (tabs.isEmpty() && !showMini) {
+                removeBars()
+                return@guarded showEntry()
+            }
+            removeEntry()
             val layer = dock ?: ModuleLayer(activity, resources, onFailure).also { new ->
                 dock = new
                 new.render {
@@ -151,7 +146,31 @@ internal class HostSurface(
         }
     }
 
+    private fun showEntry() {
+        // Leave room for the native navigation and mini player even when scanning failed.
+        val margin = if (kind == SurfaceKind.HOME) 120 else 16
+        @Suppress("DEPRECATION")
+        val bottom = (decor.rootWindowInsets?.stableInsetBottom ?: 0) + (margin * dp).roundToInt()
+        val layer = entry ?: ModuleLayer(activity, resources, onFailure).also { new ->
+            entry = new
+            new.render { SettingsEntry(::openSettings) }
+        }
+        layer.dock(decor, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            bottom, (16 * dp).roundToInt())
+    }
+
+    private fun removeEntry() {
+        val layer = entry ?: return
+        entry = null
+        layer.close()
+    }
+
     private fun removeDock() {
+        removeEntry()
+        removeBars()
+    }
+
+    private fun removeBars() {
         bars.restore()
         val layer = dock ?: return
         dock = null

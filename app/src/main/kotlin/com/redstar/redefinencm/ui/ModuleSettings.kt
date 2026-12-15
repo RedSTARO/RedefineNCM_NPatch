@@ -43,9 +43,11 @@ internal fun ModuleTheme(content: @Composable () -> Unit) {
 
 @Composable
 internal fun SettingsEntry(onClick: () -> Unit) {
-    FloatingActionButton(onClick = onClick, modifier = Modifier.size(52.dp)) {
-        Icon(Icons.Filled.Settings, contentDescription = "RedefineNCM 设置")
-    }
+    ExtendedFloatingActionButton(
+        onClick = onClick,
+        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+        text = { Text("RedefineNCM 设置") },
+    )
 }
 
 @Composable
