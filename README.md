@@ -2,7 +2,7 @@
 
 **0.2.0 · 网易云音乐 Android 播放界面模块**。面向 [网易官网](https://music.163.com/st/download) 2026-12-14 提供的 **9.6.43（9006043）**，通过 NPatch Integrated / libxposed API 102 加载。导航、迷你播放器、播放页和歌词在宿主前台窗口内显示。音频、队列、通知、锁屏、蓝牙和账号仍由网易云音乐管理。
 
-[下载 v0.2.0 集成版](https://github.com/RedSTARO/RedefineNCM_NPatch/releases/tag/v0.2.0) · **Android 9+，ARM64**。桌面名称为 **RedefineNCM**，安装 ID 为 `com.redstar.redefinencm.music`。这是非官方重签版本，按独立安装设计，不覆盖原版，也不继承原版的账号或数据。无需另装模块或 NPatch 管理器。尚未真机验证，见[验证范围与设备验收](docs/M0.md)。
+[v0.2.0 集成版（旧构建）](https://github.com/RedSTARO/RedefineNCM_NPatch/releases/tag/v0.2.0) · **Android 9+，ARM64**。桌面名称为 **RedefineNCM**，安装 ID 为 `com.redstar.redefinencm.music`。这是非官方重签版本，按独立安装设计，不覆盖原版，也不继承原版的账号或数据。无需另装模块或 NPatch 管理器。**已发布包使用旧 NPatch 857 流程，启动闪退；当前源码使用 NPatch build 876 entry-hook 流程，已在 Android 17 ARM64 真机通过冷启动并显示首启界面，但正式发布包尚未重建**，见[设备记录](docs/M0.md)与[本机集成](docs/INTEGRATE.md)。
 
 Gradle 构建的是内嵌模块 `com.redstar.redefinencm`，没有桌面启动器、独立播放器或内置曲目。集成工具另行生成上述安装包。
 
@@ -40,7 +40,7 @@ python tools/check_module.py app/build/outputs/apk/debug/app-debug.apk app/build
 
 Linux/macOS 使用 `sh gradlew` 并相应设置 `PATH`。Release 启用 R8 和资源裁剪，默认未签名。测试渲染图由 Robolectric 生成在 `app/build/reports/screenshots/`，使用测试输入。CI 只编译模块和验证测试，不下载或上传网易云客户端。
 
-按[官网原包校验与集成说明](docs/INTEGRATE.md)准备 JDK 21、NPatch v1.1.0（857）和自己的签名密钥。`pack` 仅在本地生成副本，`verify` 无需私钥，复查原包、模块、签名、组件、权限、引导资源和加载器类名。不会执行设备安装、改动登录或付费流程。
+按[官网原包校验与集成说明](docs/INTEGRATE.md)准备 JDK 21、NPatch build 876 开发版 JAR 和自己的签名密钥。`python tools/pack_entry.py` 生成已验证的 entry-hook 集成包，`python tools/check_startup.py -s <序列号>` 在解锁设备上做冷启动验收。旧的 NPatch 857 `integrate.py` 流程仅保留用于复核历史发布包，不能解决真实宿主启动问题。不会执行设备安装、改动登录或付费流程。
 
 ## 许可证
 

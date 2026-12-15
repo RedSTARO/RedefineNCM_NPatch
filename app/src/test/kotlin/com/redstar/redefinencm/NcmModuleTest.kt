@@ -100,7 +100,7 @@ class NcmModuleTest {
         val result = Any()
         assertSame(result, create {
             calls++
-            assertEquals(setOf("callApplicationOnCreate", "release", "setActive"), hooks.keys)
+            assertEquals(setOf("newApplication", "callApplicationOnCreate", "release", "setActive"), hooks.keys)
             assertEquals(0, host.registrations)
             result
         })
@@ -115,14 +115,14 @@ class NcmModuleTest {
         var calls = 0
         create { calls++; null }
         assertEquals(1, calls)
-        assertEquals(setOf("callApplicationOnCreate"), hooks.keys)
+        assertEquals(setOf("newApplication", "callApplicationOnCreate"), hooks.keys)
         assertEquals(1, host.registrations)
     }
 
     @Test fun unsupportedVersionDoesNotObserveOrMount() {
         load(SUPPORTED_BUILD + 1)
         assertEquals(42, create { 42 })
-        assertEquals(setOf("callApplicationOnCreate"), hooks.keys)
+        assertEquals(setOf("newApplication", "callApplicationOnCreate"), hooks.keys)
         assertEquals(0, host.registrations)
     }
 

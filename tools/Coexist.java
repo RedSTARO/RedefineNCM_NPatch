@@ -87,7 +87,7 @@ public final class Coexist {
         return writer.toByteArray();
     }
 
-    private static void assemble(File client, File staged, File result) throws IOException {
+    private static void assemble(File client, File staged, File result, File bootstrap) throws IOException {
         // Recreate NPatch's linked archive with its own writer: ordinary ZIP repacking would
         // expand or invalidate the virtual resources pointing into the byte-exact original.
         try (var source = new ZipFile(client); var patch = new ZipFile(staged); var out = new ZipMaker(result)) {
@@ -96,7 +96,10 @@ public final class Coexist {
                 out.write(manifest(in.readAllBytes()));
                 out.closeEntry();
             }
-            for (String name : new String[]{"assets/npatch/config.json", "classes.dex", "classes2.dex",
+            out.putNextEntry("classes22.dex");
+            out.write(java.nio.file.Files.readAllBytes(bootstrap.toPath()));
+            out.closeEntry();
+            for (String name : new String[]{"assets/npatch/config.json",
                     "assets/npatch/loader.bin", "assets/npatch/libnpatch.so",
                     "assets/npatch/modules/com.redstar.redefinencm.apk"}) {
                 var entry = patch.getEntryNonNull(name);
@@ -105,10 +108,12 @@ public final class Coexist {
                 try (var in = patch.getInputStream(entry)) { out.writeFully(in); }
                 out.closeEntry();
             }
+            // Level 0 uses the installed APK as the class path, not origin.apk.
+            // --injectdex appends the metaloader after all 21 original DEX files.
             var original = out.putNextHostEntry(ORIGIN, source);
             for (var entry : source.getEntries()) {
                 String name = entry.getName();
-                if (name.equals(MANIFEST) || name.matches("classes[0-9]*\\.dex")) continue;
+                if (name.equals(MANIFEST)) continue;
                 original.putNextVirtualEntry(name);
             }
         }
@@ -117,7 +122,7 @@ public final class Coexist {
     public static void main(String[] args) throws Exception {
         File result = new File(args[2]);
         if (result.exists()) throw new IOException("Output must be new");
-        assemble(new File(args[0]), new File(args[1]), result);
+        assemble(new File(args[0]), new File(args[1]), result, new File(args[5]));
         char[] password = System.getenv("RNCM_STORE_PASS").toCharArray();
         try {
             var keyStore = KeyStore.getInstance(new File(args[3]), password);
