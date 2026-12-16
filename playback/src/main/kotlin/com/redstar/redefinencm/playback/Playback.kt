@@ -35,6 +35,8 @@ data class Media(
     val artwork: android.graphics.Bitmap? = null,
     val artworkUri: String? = null,
     val album: String? = null,
+    // An opaque numeric ID is only a candidate. A conflicting URI rules it out entirely.
+    val candidateSongId: Long? = null,
 )
 
 data class Sample(

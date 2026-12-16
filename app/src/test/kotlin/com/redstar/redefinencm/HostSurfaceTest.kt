@@ -6,6 +6,10 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Looper
+import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.RelativeLayout
 import com.redstar.redefinencm.lyrics.LyricsRepository
 import com.redstar.redefinencm.lyrics.LyricsState
 import com.redstar.redefinencm.playback.AndroidPlaybackPort
@@ -28,6 +32,34 @@ import org.robolectric.shadows.ShadowDialog
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "zh-rCN-w375dp-h812dp-port-mdpi")
 class HostSurfaceTest {
+    @Test fun disabledPlayerAndUnrelatedReactScreensLeaveNoOverlay() {
+        val owner = Robolectric.buildActivity(Activity::class.java).setup().windowFocusChanged(true)
+        val activity = owner.get()
+        val parent = activity.window.decorView as FrameLayout
+        val before = parent.childCount
+        fun checkLayers(kind: SurfaceKind, expected: Int) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+            val surface = HostSurface(activity, kind, activity.resources, Route(), scope,
+                LyricsRepository { _, _ -> error("No external requests") },
+                { throw it })
+            try {
+                surface.start()
+                surface.update(null)
+                assertEquals(before + expected, parent.childCount)
+                owner.windowFocusChanged(false)
+                assertEquals(before, parent.childCount)
+                owner.windowFocusChanged(true)
+                assertEquals(before + expected, parent.childCount)
+            } finally { surface.close() }
+            assertEquals(before, parent.childCount)
+        }
+        try {
+            Options(player = false).save(activity)
+            checkLayers(SurfaceKind.PLAYER, 0)
+            checkLayers(SurfaceKind.SETTINGS, 0)
+        } finally { owner.pause().stop().destroy() }
+    }
+
     @Test fun observesOnlyActiveLocalSessionsAndDropsReleasedTokens() {
         val sessions = ProcessSessions()
         val session = MediaSession(RuntimeEnvironment.getApplication(), "local")
@@ -50,13 +82,19 @@ class HostSurfaceTest {
         val owner = Robolectric.buildActivity(Activity::class.java).setup().windowFocusChanged(false)
         val activity = owner.get()
         activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LOCKED
+        val root = RelativeLayout(activity).apply {
+            id = 0x7f0929e9
+            addView(RelativeLayout(activity).apply { id = 0x7f092a36 })
+        }
+        activity.setContentView(root)
+        val content = activity.findViewById<FrameLayout>(android.R.id.content)
         val session = MediaSession(activity, "local")
         val host = shadowOf(session.controller)
         val route = Route().apply { expanded = true }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val surface = HostSurface(activity, SurfaceKind.PLAYER, activity.resources, route, scope,
             LyricsRepository { _, _ -> error("No external requests") },
-            { _, _, _ -> fail("No automatic controls") }, {}, { throw it })
+            { throw it })
         val connection = PlaybackConnection(surface::update)
         try {
             Options(netease = false).save(activity)
@@ -68,19 +106,23 @@ class HostSurfaceTest {
             surface.start()
             connection.attach(AndroidPlaybackPort(session.controller, true))
             assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
+            assertTrue(root.isShown)
             owner.windowFocusChanged(true)
             shadowOf(Looper.getMainLooper()).idle()
-            val dialog = checkNotNull(ShadowDialog.getLatestDialog())
-            assertTrue(dialog is PlayerWindow && dialog.isShowing)
+            val slot = content.getChildAt(0)
+            assertEquals(View.INVISIBLE, root.visibility)
+            assertFalse(ShadowDialog.getLatestDialog()?.isShowing == true)
             assertEquals(ActivityInfo.SCREEN_ORIENTATION_USER, activity.requestedOrientation)
             connection.refresh()
-            assertSame(dialog, ShadowDialog.getLatestDialog())
-            dialog.cancel()
+            assertSame(slot, content.getChildAt(0))
+            slot.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+            slot.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
             assertFalse(route.expanded)
-            assertTrue(dialog.isShowing)
+            assertTrue(slot.isShown)
             host.executeOnSessionDestroyed()
             shadowOf(Looper.getMainLooper()).idle()
-            assertFalse(dialog.isShowing)
+            assertNull(slot.parent)
+            assertTrue(root.isShown)
             assertFalse(activity.isFinishing)
             assertEquals(ActivityInfo.SCREEN_ORIENTATION_LOCKED, activity.requestedOrientation)
             assertTrue(host.callbacks.isEmpty())

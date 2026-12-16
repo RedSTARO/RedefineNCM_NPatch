@@ -9,9 +9,7 @@ import android.graphics.Paint
 import android.graphics.Shader
 import android.view.View
 import android.view.accessibility.AccessibilityManager
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import com.leejlredstar.redefinencm.kmp.ui.theme.RedefineNCMTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
@@ -22,6 +20,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -100,7 +99,7 @@ class PlayerScreenTest {
             val host = LocalView.current
             SideEffect { view = host }
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                RedefineNCMTheme(darkTheme = dark) {
                     PlayerScreen(
                         snapshot = track.value, artwork = cover, lyrics = words.value, position = time,
                         fullLyrics = full.value, motion = motion, showLyrics = showLyrics,
@@ -115,17 +114,21 @@ class PlayerScreenTest {
 
     @Test fun portraitOpensWordsReturnsToDeckAndOnlySendsAdvertisedActions() {
         render(cover = syntheticCover(), motion = true)
-        compose.onNodeWithContentDescription("同步歌词").assertDoesNotExist()
+        compose.onNodeWithContentDescription("正在播放歌词").assertDoesNotExist()
         compose.onNodeWithText("Night Crossing").assertIsDisplayed()
-        compose.onNodeWithContentDescription("歌曲封面").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Night Crossing 的封面").assertIsDisplayed()
         compose.onNodeWithContentDescription("播放").assertDoesNotExist()
+        for (label in listOf("喜欢", "随机播放", "播放队列", "评论")) {
+            compose.onNodeWithContentDescription(label).assertIsNotEnabled()
+        }
         screenshot("player-portrait")
         compose.onNodeWithContentDescription("暂停").performClick()
-        compose.onNodeWithContentDescription("打开歌词").performClick()
-        compose.onNodeWithContentDescription("同步歌词").assertIsDisplayed()
+        compose.onNodeWithContentDescription("歌词").performClick()
+        compose.onNodeWithContentDescription("正在播放歌词").assertIsDisplayed()
+        compose.onNodeWithContentDescription("歌词").assertIsDisplayed()
         compose.onNodeWithContentDescription("收起歌词").performClick()
-        compose.onNodeWithContentDescription("播放器设置").performClick()
-        compose.onNodeWithContentDescription("收起播放器").performClick()
+        compose.onNodeWithContentDescription("设置").performClick()
+        compose.onNodeWithContentDescription("收起播放页").performClick()
         compose.runOnIdle {
             assertTrue(settings && closed && !full.value)
             assertEquals(listOf(Triple(selection, Action.PAUSE, null)), actions)
@@ -135,8 +138,8 @@ class PlayerScreenTest {
     @Test @Config(sdk = [35], qualifiers = "w900dp-h430dp-land-mdpi")
     fun landscapeRendersAmllRightOfTheOnlyTransportAndSeeksToSourceTime() {
         render(dark = true, cover = syntheticCover())
-        val art = compose.onNodeWithContentDescription("歌曲封面").assertIsDisplayed().fetchSemanticsNode()
-        val lyrics = compose.onNodeWithContentDescription("同步歌词").assertIsDisplayed().fetchSemanticsNode()
+        val art = compose.onNodeWithContentDescription("Night Crossing 的封面").assertIsDisplayed().fetchSemanticsNode()
+        val lyrics = compose.onNodeWithContentDescription("歌词").assertIsDisplayed().fetchSemanticsNode()
         assertTrue(art.boundsInRoot.right <= lyrics.boundsInRoot.left)
         compose.onAllNodesWithContentDescription("暂停").assertCountEquals(1)
         compose.onAllNodesWithContentDescription("播放进度").assertCountEquals(1)
@@ -179,11 +182,12 @@ class PlayerScreenTest {
         compose.onNodeWithContentDescription("收起播放控制").assertIsDisplayed()
         screenshot("player-full-lyrics")
         compose.mainClock.advanceTimeBy(3_800L)
-        compose.onNodeWithContentDescription("展开播放控制").assertIsDisplayed()
+        val island = compose.onNodeWithContentDescription("Night Crossing，播放控制").assertIsDisplayed()
+        assertEquals("展开播放控制", island.fetchSemanticsNode().config[SemanticsActions.OnClick].label)
         compose.onNodeWithContentDescription("Third line").performTouchInput { click() }
         compose.onNodeWithContentDescription("收起播放控制").assertDoesNotExist()
         compose.runOnIdle { assertEquals(Triple(selection, Action.SEEK, 36_000L), actions.single()) }
-        compose.onNodeWithContentDescription("同步歌词").performTouchInput { click(Offset(centerX, height - 2f)) }
+        compose.onNodeWithContentDescription("歌词").performTouchInput { click(Offset(centerX, height - 2f)) }
         compose.onNodeWithContentDescription("收起播放控制").assertIsDisplayed()
     }
 
@@ -205,8 +209,8 @@ class PlayerScreenTest {
         words.value = LyricsState.Failed
         time.value = null
         render(dark = true, fontScale = 2f)
-        compose.onNodeWithContentDescription("播放进度").assertDoesNotExist()
-        compose.onNodeWithContentDescription("打开歌词").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("播放进度").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("歌词").performScrollTo().performClick()
         compose.onNodeWithText("重试").performScrollTo().performClick()
         compose.onNodeWithContentDescription("下一首").performScrollTo().performClick()
         compose.runOnIdle {
@@ -229,18 +233,21 @@ class PlayerScreenTest {
             words.value = LyricsState.Plain("Plain words\nNext line")
         }
         compose.onNodeWithText("Plain words").assertIsDisplayed().assertHasNoClickAction()
-        compose.onNodeWithContentDescription("同步歌词").assertDoesNotExist()
+        compose.onNodeWithContentDescription("歌词").assertDoesNotExist()
     }
 
     @Test fun disablingLyricsRemovesBothEntryPointsAndMissingCommands() {
         track.value = track.value.copy(sample = track.value.sample.copy(advertised = emptySet()))
         full.value = true
-        render(showLyrics = false)
-        for (label in listOf("打开歌词", "同步歌词", "暂停", "播放", "下一首", "上一首", "播放进度")) {
+        render(showLyrics = false, cover = syntheticCover())
+        for (label in listOf("打开歌词", "歌词", "正在播放歌词", "播放")) {
             compose.onNodeWithContentDescription(label).assertDoesNotExist()
         }
-        compose.onNodeWithContentDescription("歌曲封面").assertHasNoClickAction()
-        compose.onNodeWithContentDescription("收起播放器").assertIsDisplayed()
+        for (label in listOf("暂停", "下一首", "上一首", "播放进度")) {
+            compose.onNodeWithContentDescription(label).assertIsNotEnabled()
+        }
+        compose.onNodeWithContentDescription("Night Crossing 的封面").assertHasNoClickAction()
+        compose.onNodeWithContentDescription("收起播放页").assertIsDisplayed()
     }
 
     private fun screenshot(name: String) {

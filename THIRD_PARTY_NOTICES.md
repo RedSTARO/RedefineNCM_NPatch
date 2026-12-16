@@ -10,9 +10,15 @@ RedefineNCM_NPatch. Retain the original notices in individual files.
 Copyright (c) 2026 AMLL contributors and RedefineNCM KMP contributors.
 
 - [RedSTARO/RedefineNCM_KMP, 8c2cc52](https://github.com/RedSTARO/RedefineNCM_KMP/tree/8c2cc52c9f6f945b81a0add0782a288f32aba30d)
-  — playback layouts, toolbar and mini-player design, lyrics presentation,
-  interaction, colors and source selection. The port uses explicit parameters and
-  an Android media session instead of owning the audio player and account.
+  — [vendored Compose source](app/src/main/kotlin/com/leejlredstar/redefinencm/kmp),
+  imported/adapted 2026-12-15. Includes the playback route, playback and lyric screens,
+  controls, artwork, icons, typography, theme and Chinese copy. Updated 2026-12-16
+  to remove home navigation and mini player replacements. The adapter reads the
+  host's artwork and timer and calls player actions directly. It doesn't own the audio player or account.
+  [Source comparison](tools/check_kmp_ui.py) maps moved files
+  to the upstream revision and distinguishes byte-identical copies from adaptations.
+  Material Symbols path data by Google is used under Apache-2.0; see the notices
+  in [AppIcons.kt](app/src/main/kotlin/com/leejlredstar/redefinencm/kmp/ui/icon/AppIcons.kt).
 - [RedSTARO/AMLL_Jetpack_Compose, e838864](https://github.com/RedSTARO/AMLL_Jetpack_Compose/tree/e838864fffeb29793b3d63b9096efc8d39d26b4a)
   — the exact engine pinned by that KMP commit. See [Android port](amll/UPSTREAM.md).
 
@@ -30,7 +36,7 @@ and extracted into the standalone library on 2026-09-06. The NetEase YRC parser
 follows the dialect used by the original RedefineNCM host, not generic YRC.
 See [original notices](https://github.com/RedSTARO/AMLL_Jetpack_Compose/blob/e838864fffeb29793b3d63b9096efc8d39d26b4a/THIRD_PARTY_NOTICES.md).
 
-AndroidX, Kotlin, kotlinx-coroutines, xmlutil, OkHttp and the compile-only
+AndroidX, MaterialKolor material-color-utilities, Kotlin, kotlinx-coroutines, xmlutil, OkHttp and the compile-only
 libxposed API are dependencies under their respective licenses. Third-party
 client binaries, NPatch releases, cover art and lyric databases are not distributed
 with this source. The license of this module grants no rights to those materials.

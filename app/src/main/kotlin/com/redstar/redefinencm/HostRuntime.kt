@@ -7,6 +7,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.os.Bundle
 import android.util.Log
+import android.view.ViewTreeObserver
 import com.redstar.redefinencm.lyrics.LyricsRepository
 import com.redstar.redefinencm.playback.*
 import kotlinx.coroutines.*
@@ -14,33 +15,31 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.WeakHashMap
 
-internal enum class SurfaceKind { HOME, PLAYER, SETTINGS }
+internal enum class SurfaceKind { PLAYER, SETTINGS }
 
-internal const val SUPPORTED_BUILD = 9_006_043L
-internal fun surfaceFor(name: String, version: Long): SurfaceKind? {
-    if (version != SUPPORTED_BUILD) return null
-    return when (name) {
-        "$HOST_CODE.activity.MainActivity" -> SurfaceKind.HOME
-        "$HOST_CODE.activity.PlayerActivity", "$HOST_CODE.activity.PlayerLandscapeActivity" -> SurfaceKind.PLAYER
-        "$HOST_CODE.music.biz.setting.activity.SettingActivity" -> SurfaceKind.SETTINGS
-        else -> null
-    }
+internal fun surfaceFor(activity: Activity): SurfaceKind? = when {
+    playerRoot(activity) != null -> SurfaceKind.PLAYER
+    else -> null
 }
 
 internal class Route {
     var playback = false
     var expanded = false
     var settings = false
+    var slimSettings = false
+    var tabEditor = false
     var native = false
 }
 
 /** The only process-wide playback connection. Never persist state from one process to another. */
 internal class HostRuntime(
-    private val app: Application,
+    private var app: Application,
     private val resources: Resources,
-    private val version: Long,
     private val local: ProcessSessions,
+    private val slim: SlimStore? = null,
 ) : Application.ActivityLifecycleCallbacks {
+    private val ownerPackage = app.packageName
+    private var pending: LayoutProbe? = null
     private val lyrics = LyricsRepository()
     private val routes = WeakHashMap<Activity, Route>()
     private val connection = PlaybackConnection { value ->
@@ -49,55 +48,135 @@ internal class HostRuntime(
     }
     private var token: MediaSession.Token? = null
     private var front: HostSurface? = null
-    private var skipPlayerUntil = 0L
     private val lock = Mutex()
 
-    override fun onActivityResumed(activity: Activity) {
-        if (activity.packageName != HOST) return
-        stop()
-        val kind = surfaceFor(activity.javaClass.name, version) ?: return
-        val route = routes.getOrPut(activity) { Route() }
-        if (kind == SurfaceKind.PLAYER && android.os.SystemClock.elapsedRealtime() < skipPlayerUntil) {
-            route.native = true
-            skipPlayerUntil = 0
+    fun onInstrumentedResume(activity: Activity) {
+        if (activity.packageName != ownerPackage || activity.isFinishing || activity.isDestroyed) return
+        val owner = activity.application ?: return
+        if (owner === app) return // Normal dispatch already handled this, including native-only routes.
+        owner.registerActivityLifecycleCallbacks(this)
+        app.unregisterActivityLifecycleCallbacks(this)
+        app = owner
+        Log.i(TAG, "Following foreground Application")
+        // Registration during resume misses this event; subsequent events go through the owner.
+        onActivityResumed(activity)
+    }
+
+    fun receive(activity: Activity, intent: android.content.Intent?) {
+        if (activity.packageName != ownerPackage || !SettingsShortcut.consume(intent, ownerPackage)) return
+        routes.getOrPut(activity) { Route() }.apply {
+            settings = true; slimSettings = false; tabEditor = false; native = false
         }
-        if (route.native) return
-        val lifecycle = SupervisorJob()
-        val scope = CoroutineScope(lifecycle + Dispatchers.Main.immediate +
-            CoroutineExceptionHandler { _, error -> if (lifecycle.isActive) fail(activity, error) })
-        try {
-            val surface = HostSurface(activity, kind, resources, route, scope, lyrics,
-                submit = ::request,
-                allowOriginal = { skipPlayerUntil = android.os.SystemClock.elapsedRealtime() + 3_000L },
-                onFailure = { if (lifecycle.isActive) fail(activity, it) })
-            front = surface
+        if (pending?.activity === activity || front?.activity === activity) {
+            stop()
             activity.window.decorView.post {
-                if (front !== surface || activity.isFinishing || activity.isDestroyed) return@post
-                scope.launch {
-                    surface.start()
-                    if (kind == SurfaceKind.SETTINGS) return@launch
-                    // Initial notification often arrives *after* resume. Keep looking only while
-                    // the window is active, at low frequency; callbacks provide normal progress.
-                    while (isActive && front === surface) {
-                        lock.withLock { reconcile(surface) }
-                        delay(if (token == null) 1_700L else 4_000L)
-                    }
-                }
+                if (!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()) onActivityResumed(activity)
             }
+        }
+    }
+
+    override fun onActivityResumed(activity: Activity) {
+        if (activity.packageName != ownerPackage || front?.activity === activity || pending?.activity === activity) return
+        stop()
+        if (routes[activity]?.native == true || activity.isFinishing || activity.isDestroyed) return
+        try {
+            receive(activity, activity.intent)
+            if (routes[activity]?.let { it.settings && !it.playback } == true) {
+                mount(activity, SurfaceKind.SETTINGS)
+                return
+            }
+            pending = LayoutProbe(activity)
+            pending?.start()
         } catch (error: Exception) {
-            scope.cancel()
             fail(activity, error)
         } catch (error: LinkageError) {
-            scope.cancel()
             fail(activity, error)
         }
     }
 
-    private suspend fun reconcile(surface: HostSurface): Boolean {
-        val activityToken = surface.activity.mediaController?.sessionToken
-        val owned = withContext(Dispatchers.IO) {
-            try { discover(app, activityToken, local) } catch (_: RuntimeException) { emptyList() }
+    // A resumed Activity often still has an empty content frame.
+    private inner class LayoutProbe(val activity: Activity) : ViewTreeObserver.OnGlobalLayoutListener, Runnable {
+        private val decor = activity.window.decorView
+
+        fun start() {
+            decor.viewTreeObserver.addOnGlobalLayoutListener(this)
+            if (decor.isAttachedToWindow) run() else decor.post(this)
         }
+
+        override fun run() = onGlobalLayout()
+
+        override fun onGlobalLayout() {
+            if (pending !== this) return
+            if (activity.isFinishing || activity.isDestroyed) return stop()
+            try {
+                val kind = surfaceFor(activity) ?: return
+                close()
+                mount(activity, kind)
+            } catch (error: Exception) {
+                fail(activity, error)
+            } catch (error: LinkageError) {
+                fail(activity, error)
+            }
+        }
+
+        fun close() {
+            pending = null
+            decor.removeCallbacks(this)
+            decor.viewTreeObserver.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(this)
+        }
+    }
+
+    private fun mount(activity: Activity, kind: SurfaceKind) {
+        Log.i(TAG, "Resumed $kind")
+        val route = routes.getOrPut(activity) { Route() }
+        val surface = createSurface(activity, kind, route)
+        front = surface
+        surface.scope.launch {
+            if (!surface.start() || kind == SurfaceKind.SETTINGS) return@launch
+            var initial = 0
+            while (isActive && front === surface) {
+                if (!surface.needsSession) {
+                    connection.detach()
+                    break
+                }
+                lock.withLock { reconcile(surface) }
+                val ready = connection.snapshot?.sample?.media != null
+                surface.discovered()
+                // The first controller or its metadata can arrive just after resume.
+                // Retry only this short start-up gap, not ordinary playback progress.
+                delay(when {
+                    ready -> 4_000L
+                    initial < 4 -> 100L shl initial++
+                    else -> 1_700L
+                })
+            }
+        }
+    }
+
+    private fun createSurface(activity: Activity, kind: SurfaceKind, route: Route): HostSurface {
+        val lifecycle = SupervisorJob()
+        val scope = CoroutineScope(lifecycle + Dispatchers.Main.immediate +
+            CoroutineExceptionHandler { _, error -> if (lifecycle.isActive) fail(activity, error) })
+        return HostSurface(activity, kind, resources, route, scope, lyrics,
+            onFailure = { if (lifecycle.isActive) fail(activity, it) },
+            verifySelection = { key -> verifySelection(activity, key) }, slim = slim)
+    }
+
+    // Page actions aren't MediaController commands, but must honor the same token and
+    // occurrence checks, including a metadata change still waiting in the callback queue.
+    private suspend fun verifySelection(activity: Activity, key: Selection): Boolean = lock.withLock {
+        val surface = front ?: return@withLock false
+        if (surface.activity !== activity || connection.snapshot?.selection != key || !reconcile(surface)) {
+            return@withLock false
+        }
+        connection.refresh()
+        connection.snapshot?.selection == key
+    }
+
+    private suspend fun reconcile(surface: HostSurface): Boolean {
+        val activityToken = try { surface.activity.mediaController?.sessionToken } catch (_: RuntimeException) { null }
+        val owner = app
+        val owned = withContext(Dispatchers.IO) { discover(owner, activityToken, local) }
         if (front !== surface) return false
         val match = owned.singleOrNull()?.token
         if (match == null) {
@@ -108,33 +187,24 @@ internal class HostRuntime(
             connection.detach()
             val controller = try { MediaController(app, match) } catch (_: RuntimeException) { return false }
             token = match
-            connection.attach(AndroidPlaybackPort(controller, verifiedMusicIds = version == SUPPORTED_BUILD))
+            connection.attach(AndroidPlaybackPort(controller, metadataOnly = true))
+            Log.d(TAG, "Session attached: media=${connection.snapshot?.sample?.media != null}")
             if (connection.snapshot == null) token = null
             return false
         }
-        return true
-    }
-
-    private fun request(key: Selection, action: Action, target: Long?) {
-        val surface = front ?: return
-        if (key != connection.snapshot?.selection) return
-        surface.scope.launch {
-            val submitted = lock.withLock {
-                reconcile(surface) && connection.request(key, action, target)
-            }
-            if (submitted) {
-                delay(650L)
-                if (connection.snapshot?.selection == key) connection.refresh()
-            }
-        }
+        if (connection.snapshot?.sample?.media == null) connection.refresh()
+        return token == match
     }
 
     private fun fail(activity: Activity, e: Throwable) {
-        Log.w(TAG, "Using native UI: ${e.javaClass.simpleName}")
-        if (front?.activity === activity) stop()
+        // Never include exception messages, URIs, or host metadata in diagnostics.
+        val where = e.stackTrace.take(5).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
+        Log.w(TAG, "Using native UI: ${e.javaClass.simpleName} at $where")
+        onActivityPaused(activity)
     }
 
     private fun stop() {
+        pending?.close()
         val surface = front ?: return
         front = null
         token = null
@@ -143,7 +213,7 @@ internal class HostRuntime(
     }
 
     override fun onActivityPaused(activity: Activity) {
-        if (front?.activity === activity) stop()
+        if (front?.activity === activity || pending?.activity === activity) stop()
     }
     override fun onActivityDestroyed(activity: Activity) {
         onActivityPaused(activity)

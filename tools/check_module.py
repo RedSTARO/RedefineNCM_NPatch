@@ -9,6 +9,12 @@ from pathlib import Path
 from zipfile import ZipFile
 
 PACKAGE = "com.redstar.redefinencm"
+KMP_UI = "com/leejlredstar/redefinencm/kmp/"
+KMP_CLASS = re.compile(re.escape(KMP_UI) + (
+    r'(?:ui/(?:adaptive|amll|component|icon|screen|theme)/[^/]+|'
+    r'(?:i18n/AppStrings(?:Kt)?|'
+    r'player/(?:MediaInfo|PlatformPlayer(?:Kt)?))(?:\$[^/]+)?)'
+))
 
 
 def require(condition, reason):
@@ -16,22 +22,37 @@ def require(condition, reason):
         raise SystemExit(reason)
 
 
+def check_class_namespace(cls):
+    if 'leejl' in cls.lower():
+        require(KMP_CLASS.fullmatch(cls), f'Unexpected class outside KMP presentation: {cls}')
+
+
+def check_xposed_metadata(archive):
+    def resource(name):
+        return archive.read("META-INF/xposed/" + name).decode("utf-8").strip()
+
+    entry = resource("java_init.list")
+    require(entry == f"{PACKAGE}.NcmModule", "Unexpected module entry")
+    require("META-INF/xposed/scope.list" not in archive.namelist(), "Unexpected fixed module scope")
+    props = dict(line.split("=", 1) for line in resource("module.prop").splitlines())
+    require(props == {"minApiVersion": "102", "targetApiVersion": "102", "staticScope": "false"},
+            "Unexpected Xposed metadata")
+    return entry
+
+
 def verify(apk):
     with ZipFile(apk) as archive, tempfile.TemporaryDirectory() as tmp:
-        def resource(name):
-            return archive.read("META-INF/xposed/" + name).decode("utf-8").strip()
-
-        entry = resource("java_init.list")
-        require(entry == f"{PACKAGE}.NcmModule", "Unexpected module entry")
-        require(resource("scope.list") == f"{PACKAGE}.music", "Unexpected scope")
-        props = dict(line.split("=", 1) for line in resource("module.prop").splitlines())
-        require(props == {"minApiVersion": "102", "targetApiVersion": "102", "staticScope": "true"},
-                "Unexpected Xposed metadata")
+        entry = check_xposed_metadata(archive)
         expected = {name.replace('.', '/') for name in (
-            entry, f'{PACKAGE}.HostRuntime', f'{PACKAGE}.ui.PlayerScreenKt', f'{PACKAGE}.ui.BrowseDockKt',
+            entry, f'{PACKAGE}.HostRuntime', f'{PACKAGE}.ui.PlayerScreenKt',
             f'{PACKAGE}.lyrics.LyricsRepository', f'{PACKAGE}.amll.AmllLyricViewportKt',
             f'{PACKAGE}.playback.AndroidPlaybackPort',
         )}
+        expected.update(KMP_UI + name for name in (
+            'ui/screen/NowPlayingScreenKt',
+            'ui/screen/LandscapeNowPlayingKt', 'ui/amll/NativeAmllScreenKt',
+            'ui/component/AutoHideMiniPlayerControllerKt',
+        ))
         for interface, implementation in (
             ('internal.MainDispatcherFactory', 'AndroidDispatcherFactory'),
             ('CoroutineExceptionHandler', 'AndroidExceptionPreHandler'),
@@ -49,7 +70,9 @@ def verify(apk):
                 continue
             dex = Path(tmp) / name
             content = archive.read(name)
-            require(bytes.fromhex('6c65656a6c') not in content.lower(), 'Obsolete namespace in APK')
+            # Vendored KMP UI retains its upstream namespace; no other legacy module IDs are valid.
+            remaining = content.replace(KMP_UI.encode(), b'').replace(KMP_UI.replace('/', '.').encode(), b'')
+            require(b'leejl' not in remaining.lower(), 'Unexpected legacy namespace outside KMP UI')
             dex.write_bytes(content)
             dump = subprocess.check_output(["dexdump", str(dex)]).decode("utf-8", errors="replace")
             for block in re.split(r"(?m)^Class #\d+\s+-", dump):
@@ -57,6 +80,7 @@ def verify(apk):
                 if not match:
                     continue
                 cls = match[1]
+                check_class_namespace(cls)
                 require(not cls.startswith(("io/github/libxposed/", PACKAGE.replace(".", "/") + "/demo/",
                                             "androidx/compose/ui/test/")), f"Unexpected class in module: {cls}")
                 expected.discard(cls)

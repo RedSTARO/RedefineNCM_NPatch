@@ -5,6 +5,7 @@ import android.os.Looper
 import android.widget.FrameLayout
 import androidx.compose.material3.Text
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.savedstate.findViewTreeSavedStateRegistryOwner
 import org.junit.Assert.*
@@ -18,16 +19,35 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class ModuleLayerTest {
+    @Test fun failingDestroyObserverCannotLeaveATransparentTouchTarget() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val layer = ModuleLayer(activity, activity.resources) { throw it }
+        try {
+            layer.render { Text("设置") }
+            activity.findViewById<FrameLayout>(android.R.id.content).addView(layer.view, -1, 64)
+            val failure = IllegalStateException("observer")
+            layer.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_DESTROY) throw failure
+            })
+            assertSame(failure, assertThrows(IllegalStateException::class.java) { layer.close() })
+            assertFalse(layer.view.isClickable)
+            assertNull(layer.view.parent)
+            assertFalse(layer.view.hasComposition)
+            layer.close()
+        } finally { controller.pause().stop().destroy() }
+    }
+
     @Test fun viewOwnersAndComposeArePrivateAndReleasedAcrossForegroundCycles() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
-        val parent = activity.window.decorView as FrameLayout
+        val parent = activity.findViewById<FrameLayout>(android.R.id.content)
         val initial = parent.childCount
         val hostOwner = parent.findViewTreeLifecycleOwner()
         repeat(30) {
             val layer = ModuleLayer(activity, activity.resources) { throw it }
             layer.render { Text("测试") }
-            layer.dock(parent, -1, 64, 23)
+            parent.addView(layer.view, -1, 64)
             assertSame(layer, layer.view.findViewTreeLifecycleOwner())
             assertSame(layer, layer.view.findViewTreeSavedStateRegistryOwner())
             assertSame(hostOwner, parent.findViewTreeLifecycleOwner())
@@ -43,12 +63,12 @@ class ModuleLayerTest {
         controller.pause().stop().destroy()
     }
 
-    @Test fun dialogBackBelongsToThePlayerNotToTheCoveredActivity() {
+    @Test fun standaloneSettingsBackDoesNotFinishTheHostActivity() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
         var backs = 0
-        val window = PlayerWindow(activity, activity.resources, { throw it }) { backs++ }
-        window.open { Text("播放页") }
+        val window = SettingsWindow(activity, activity.resources, { throw it }) { backs++ }
+        window.open { Text("设置") }
         window.bars(false)
         window.cancel()
         assertEquals(1, backs)
@@ -62,13 +82,10 @@ class ModuleLayerTest {
     @Test fun allFeaturesCanBeRestoredFromNativeSettings() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
-        val off = Options(false, false, false, false, false, false, false, false, false)
+        val off = Options(false, false, false, false, false, false, false)
         off.save(activity)
         assertEquals(off, Options.load(activity))
-        assertEquals(SurfaceKind.SETTINGS, surfaceFor("$HOST_CODE.music.biz.setting.activity.SettingActivity", SUPPORTED_BUILD))
-        assertEquals(SurfaceKind.PLAYER, surfaceFor("$HOST_CODE.activity.PlayerLandscapeActivity", SUPPORTED_BUILD))
-        assertNull(surfaceFor("$HOST_CODE.activity.PlayerChildActivity", SUPPORTED_BUILD))
-        assertNull(surfaceFor("$HOST_CODE.activity.MainActivity", SUPPORTED_BUILD - 1))
+        assertNull(surfaceFor(activity)) // An ordinary window has neither player nor settings content.
         Options().save(activity)
         assertEquals(Options(), Options.load(activity))
         controller.pause().stop().destroy()

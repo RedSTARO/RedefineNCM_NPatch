@@ -1,0 +1,13 @@
+// Opt-in Linux ARM64 fallback only. Native Compose rendering still needs the full CI suite.
+allprojects {
+    tasks.withType(Test).configureEach {
+        systemProperty 'robolectric.graphicsMode', 'LEGACY'
+        systemProperty 'robolectric.sqliteMode', 'LEGACY'
+        systemProperty 'robolectric.conscryptMode', 'OFF'
+        if (project.path == ':app') {
+            filter {
+                excludeTestsMatching 'com.redstar.redefinencm.ui.PlayerScreenTest'
+            }
+        }
+    }
+}

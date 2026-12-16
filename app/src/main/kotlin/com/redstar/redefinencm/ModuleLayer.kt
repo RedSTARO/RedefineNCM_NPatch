@@ -9,11 +9,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.ContextThemeWrapper
-import android.view.Gravity
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
-import android.widget.FrameLayout
 import android.window.OnBackInvokedDispatcher
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Recomposer
@@ -63,7 +61,7 @@ internal class ModuleLayer(activity: Activity, resources: Resources, onFailure: 
         view.setViewTreeSavedStateRegistryOwner(this)
         view.isSaveEnabled = false
         view.isSaveFromParentEnabled = false
-        view.isClickable = true // No touches through the transparent margins onto hidden controls.
+        view.isClickable = true // Empty space within the slot must not activate its parent.
         lifecycle.currentState = Lifecycle.State.CREATED
         val failures = CoroutineExceptionHandler { _, error ->
             // Finish unwinding the composition before removing views. Never handle a later
@@ -80,30 +78,26 @@ internal class ModuleLayer(activity: Activity, resources: Resources, onFailure: 
         view.setContent { ModuleTheme(content) }
     }
 
-    fun dock(decor: FrameLayout, width: Int, height: Int, bottom: Int, end: Int = 0) {
-        val previous = view.layoutParams as? FrameLayout.LayoutParams
-        if (view.parent === decor && previous?.width == width && previous.height == height &&
-            previous.bottomMargin == bottom && previous.marginEnd == end) return
-        val lp = FrameLayout.LayoutParams(width, height, Gravity.BOTTOM or Gravity.END).apply {
-            bottomMargin = bottom
-            marginEnd = end
-        }
-        if (view.parent == null) decor.addView(view, lp) else view.layoutParams = lp
-    }
-
     override fun close() {
         if (closed) return
         closed = true
-        lifecycle.currentState = Lifecycle.State.DESTROYED
-        recomposer.cancel()
-        view.disposeComposition()
-        (view.parent as? ViewGroup)?.removeView(view)
-        viewModelStore.clear()
+        try {
+            lifecycle.currentState = Lifecycle.State.DESTROYED
+        } finally {
+            recomposer.cancel()
+            try {
+                view.disposeComposition()
+            } finally {
+                // Even a failed composition must never leave a clickable transparent layer.
+                view.isClickable = false
+                try { (view.parent as? ViewGroup)?.removeView(view) } finally { viewModelStore.clear() }
+            }
+        }
     }
 }
 
-/** Independent window makes both normal and gesture Back local to this surface. */
-internal class PlayerWindow(
+/** Standalone preferences have no host detail view. Playback never opens this window. */
+internal class SettingsWindow(
     activity: Activity, resources: Resources, onFailure: (Throwable) -> Unit, private val onBack: () -> Unit,
 ) : Dialog(activity, android.R.style.Theme_Material_NoActionBar), AutoCloseable {
     private val layer = ModuleLayer(activity, resources, onFailure)

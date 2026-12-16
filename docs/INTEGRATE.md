@@ -17,13 +17,14 @@ python tools/check_startup.py -s <ADB序列号>
 
 `pack_entry.py` 重建外层 APK 时保留原版 `androidx.core.app.CoreComponentFactory` 名称，并由 NPatch 的 `classes2.dex` 提供同名 shim；外层只含 NPatch 自己的 `classes.dex` 和 `classes2.dex`，宿主 DEX 从内嵌的已签名 `origin.apk` 加载，因此不再需要 `--injectdex` 和引导辅助类重定位。NPatch 使用 `--sigbypasslv 4 --hidelibs`：Seccomp 会处理原生 raw syscall，使 `libpoison` 读取到原版 APK 的签名块；级别 2/3 分别存在 `getPackageInfo` 钩子缺失或改写 `libnesec` 代码触发额外检测的问题，不能作为这条路径的替代。
 
-`NcmModule` 额外安装以下 9.6.43 兼容钩子（不需要 root）：
+`NcmModule` 额外安装以下 9.6.43 兼容钩子。运行时不使用 root，不读取或改写 `/proc/self/mem`，也不加载 `libnesec.so`：
 
 - 在 `Instrumentation.newApplication` 入口取得宿主 ClassLoader。
-- 在 `com.netease.nis.wrapper.MyJni.load` 调用前，把 `libnesec.so` 中复制为退出 thunk 的模板入口（`base + 0x1e4c6`，期望前缀 `ff8300d1fe0300f9`）通过 `/proc/self/mem` 改写为 `ret`。主线程同步退出和延迟 watchdog 线程都以该模板为入口，返回即可避免 `exit(28)`。
+- 拦截 `com.netease.nis.wrapper.MyJni` 和 `MyApplication` 的 native 方法，跳过 `com.netease.nis.wrapper.o.a(Context, String)` 的原生库加载和 NIS 可选的 bugrpt/plugin 初始化。
+- 在 `MyJni.load` 的拦截中于 Java 层创建真实的 `com.netease.cloudmusic.CloudMusicApplication`，写回 `MyApplication.newApp`；在 `MyJni.ra` 的拦截中调用该应用继承链上的 `attachBaseContext`，让 Tinker 正常创建并附加 `MusicApp`。
 - 拦截 `com.netease.nis.wrapper.NEDialog` 的 `exitApp`、`showRiskMessage`、`showProbation`、`showDialog` 和 `showToast`，避免网易易盾 Java 层在检测失败后自行关闭应用。
 
-真机验收应看到 `RedefineNCM` 的 `NIS compatibility hooks installed`、`NIS exit template neutralized`，以及随后 `module=0.2.0 host=9.6.43/9006043 target=33 sdk=37 process64=true framework=NPatch/v1.0.7`。本次测试构建使用调试密钥签名，只用于设备验收；正式 0.2.0 发布包仍使用旧的 857 流程且未重新发布。
+真机验收应看到 `RedefineNCM` 的 `NIS compatibility hooks installed; native disabled`、`Prepared host application: com.netease.cloudmusic.CloudMusicApplication`、`Attached inner application: TinkerApplication`，以及随后 `module=0.2.0 host=9.6.43/9006043 target=33 sdk=37 process64=true framework=NPatch/v1.0.7`。2026-12-15 已在 2608BPX34C 上通过 `python tools/check_startup.py -s <序列号>`；本次测试构建使用调试密钥签名，只用于设备验收。正式 0.2.0 发布包仍使用旧的 857 流程且未重新发布。
 
 ## 选择宿主
 
@@ -95,7 +96,7 @@ python tools/integrate.py verify --cert-sha256 $cert
 
 以下条件是旧 `integrate.py`（NPatch 857 / level 0）的静态检查；已验证的 876 entry-hook 流程由 `pack_entry.py` 检查宿主、NPatch JAR、模块、嵌入内容、签名和原始入口工厂。
 
-- 核对 CLI 哈希与参数，验证原 APK 签名、版本和渠道。[模块检查](../tools/check_module.py) 覆盖实际模块 DEX、API 102 入口、协程服务、ARM64 路径库及静态作用域。模块类与加载器类有重名就停止；模块与集成包须由同一证书签发。
+- 核对 CLI 哈希与参数，验证原 APK 签名、版本和渠道。[模块检查](../tools/check_module.py) 覆盖实际模块 DEX、API 102 入口、协程服务、ARM64 路径库及作用域元数据。当前 UI 使用动态作用域，不再附带固定包名列表，这不改变集成工具对宿主输入的校验。模块类与加载器类有重名就停止；模块与集成包须由同一证书签发。
 - NPatch `--embed` 设置 `--newpackage com.redstar.redefinencm.music`、`--name RedefineNCM` 和 `--sigbypasslv 0`。不改版本码、targetSdk 和调试标记。NPatch 将最低版本提高到 API 28；该 JAR 内原生库为 AArch64，目标是 **Android 9+ 的 64 位 ARM 进程**，不能从宿主的双 ABI 推断 32 位可用。
 - 中间包只在临时目录使用。正式包由 [Coexist.java](../tools/Coexist.java) 重建：分离自定义权限声明与引用，调整任务归属和桌面图标别名，保留原始类名以及指向内嵌原件的 ZIP 链接。最终使用传入的独立密钥重新签名，原件和密钥库只读。
 - 结果须通过 `apksigner verify`，且签发者与网易证书不同。逐项比较宿主清单、NPatch 配置、引导资源、内嵌原包字节与唯一模块的 SHA-256。脚本最后输出结果路径及摘要。**静态通过不代表实际启动、播放或界面回退已验证。**
