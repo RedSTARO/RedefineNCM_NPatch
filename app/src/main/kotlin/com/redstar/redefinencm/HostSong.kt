@@ -44,12 +44,12 @@ internal class HostSong(
         // Only look up the framework content frame recursively. The podcast subtree reuses IDs.
         val content = decor.findViewById<View>(android.R.id.content) as? ViewGroup ?: return null
         if (!content.isShown) return null
-        val root = content.direct(0x7f0929e9, allowInvisible = true) as? ViewGroup ?: return null
+        val root = content.songChild(0x7f0929e9, allowInvisible = true) as? ViewGroup ?: return null
         if (root.javaClass.name != rootClass) return null
         val controls = root.songControls() ?: return null
-        val info = controls.direct(0x7f0923c9) as? ViewGroup ?: return null // musicOpContainerStyle1
-        val authors = info.direct(0x7f090421) as? LinearLayout ?: return null
-        val seek = controls.direct(0x7f0929b5) as? ViewGroup ?: return null
+        val info = controls.songChild(0x7f0923c9) as? ViewGroup ?: return null // musicOpContainerStyle1
+        val authors = info.songChild(0x7f090421) as? LinearLayout ?: return null
+        val seek = controls.songChild(0x7f0929b5) as? ViewGroup ?: return null
         val title = info.label(0x7f093484, labelClass)?.toString()?.trim()?.ifEmpty { null } ?: return null
         val artist = authors.label(0x7f09041c, labelClass)?.toString()?.trim()?.ifEmpty { null } ?: return null
         val position = (seek.label(0x7f090dcf, timeClass) ?: return null).millis()
@@ -68,7 +68,7 @@ internal class HostSong(
     }
 
     private fun ViewGroup.label(id: Int, type: String): CharSequence? =
-        (direct(id) as? TextView)?.takeIf { it.javaClass.name == type }?.text
+        (songChild(id) as? TextView)?.takeIf { it.javaClass.name == type }?.text
 
     // Native labels are elapsed / total minutes and seconds, not a running playback clock.
     private fun CharSequence.millis(): Long? {
@@ -92,12 +92,12 @@ internal fun ViewGroup.showsPodcast(): Boolean {
 
 private fun ViewGroup.songControls(): LinearLayout? {
     if (showsPodcast()) return null
-    val player = direct(0x7f092a36) as? RelativeLayout ?: return null
-    return player.direct(0x7f0929fb) as? LinearLayout
+    val player = songChild(0x7f092a36) as? RelativeLayout ?: return null
+    return player.songChild(0x7f0929fb) as? LinearLayout
 }
 
 // PlayerSlot hides only the original album root. isShown() is false on ALL its descendants.
-private fun ViewGroup.direct(id: Int, allowInvisible: Boolean = false): View? {
+private fun ViewGroup.songChild(id: Int, allowInvisible: Boolean = false): View? {
     var match: View? = null
     for (i in 0 until childCount) {
         val child = getChildAt(i)

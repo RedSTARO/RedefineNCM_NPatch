@@ -10,6 +10,7 @@
  */
 package com.redstar.redefinencm.amll
 
+import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -30,9 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -44,10 +43,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -94,8 +96,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -110,6 +114,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private const val AmllScrollResetMillis = 5_000L
+private const val AmllSeekJumpMillis = 2_000L
 private const val AmllMinimumInertiaSpeedPxPerMs = 0.1
 private const val AmllStopInertiaSpeedPxPerMs = 0.05
 private const val AmllDomTouchClickThresholdCssPx = 10.0
@@ -117,6 +122,7 @@ private val AmllCssEase = CubicBezierEasing(0.25f, 0.10f, 0.25f, 1.00f)
 
 internal class AmllViewportRuntime(
     val engine: AmllPlayerEngine,
+    initialPositionMs: Long?,
 ) {
     /** The newest engine frame. Not snapshot state: it is consulted, never observed. */
     var latestFrame: AmllEngineFrame = engine.currentFrame()
@@ -127,6 +133,15 @@ internal class AmllViewportRuntime(
     /** Interlude dots target, written when it changes. Composition reads this. */
     val interludeDotsTarget = mutableStateOf<AmllInterludeDotsTarget?>(null)
 
+    private var previousPositionMs = initialPositionMs
+    private var lastSampleMs = initialPositionMs
+    private val wordClock = mutableLongStateOf(initialPositionMs ?: 0L)
+    val wordPositionState: State<Long> = wordClock
+    var inactiveWordPositionMs by mutableLongStateOf(initialPositionMs ?: 0L)
+        private set
+
+    private var resetScrollJob: Job? = null
+    private var inertiaJob: Job? = null
     var scrollOffsetPx = 0.0
     var scrollMinPx = 0.0
     var scrollMaxPx = 0.0
@@ -161,6 +176,35 @@ internal class AmllViewportRuntime(
     var lastAlwaysPostpositionBackground: Boolean? = null
     var lastVisibleInterludeDotsTarget: AmllInterludeDotsTarget? = null
 
+    /** Drive the line engine and active glyphs together. Do not turn a normal sample that
+     * trails the last drawn frame by a few ms into a backwards seek and reset user scrolling. */
+    fun presentSample(sampleMs: Long?, anchor: AmllPlaybackAnchor?, now: Long, forceSeek: Boolean = false) {
+        val prior = lastSampleMs
+        lastSampleMs = sampleMs
+        if (anchor == null || sampleMs == null || anchor.positionMs != sampleMs) {
+            updatePosition(sampleMs, forceSeek)
+            return
+        }
+        val target = anchor.positionAt(now)
+        val continuous = !forceSeek && prior != null && sampleMs >= prior
+        val position = if (continuous) maxOf(previousPositionMs ?: target, target) else target
+        if (position != previousPositionMs || forceSeek) updatePosition(position, forceSeek)
+    }
+
+    fun updatePosition(positionMs: Long?, forceSeek: Boolean = false) {
+        val previous = previousPositionMs
+        previousPositionMs = positionMs
+        // No clock is not the start of the song. Keep the engine and word masks at their last time.
+        if (positionMs == null) return
+        val isSeek = forceSeek || previous == null || positionMs < previous ||
+            positionMs - previous > AmllSeekJumpMillis
+        val update = engine.setTime(positionMs.toDouble(), isSeek = isSeek)
+        wordClock.longValue = positionMs
+        if (update.shouldRefreshInactiveWords) inactiveWordPositionMs = positionMs
+        if (update.shouldResetScroll) resetScrollState()
+        if (update.shouldLayout) requestLayout()
+    }
+
     fun requestLayout(sync: Boolean = false, force: Boolean = false) {
         needsLayout = true
         syncNextLayout = syncNextLayout || sync
@@ -187,9 +231,78 @@ internal class AmllViewportRuntime(
     }
 
     fun resetScrollState() {
+        cancelScrollJobs()
         isScrolled = false
         isUserScrolling = false
         scrollOffsetPx = 0.0
+    }
+
+    fun beginScrollHandler(scope: CoroutineScope): Boolean {
+        if (!allowScroll) return false
+        isScrolled = true
+        resetScrollJob?.cancel()
+        resetScrollJob = scope.launch {
+            delay(AmllScrollResetMillis)
+            resetScrollJob = null
+            finishScrollGrace()
+        }
+        return true
+    }
+
+    fun finishScrollGrace() {
+        if (inertiaJob != null) {
+            cancelInertia()
+            isUserScrolling = false
+        }
+        isScrolled = false
+        scrollOffsetPx = 0.0
+        // Unlike the DOM timeout, explicitly update targets: a paused clock may not tick again.
+        requestLayout()
+    }
+
+    fun cancelInertia() {
+        inertiaJob?.cancel()
+        inertiaJob = null
+    }
+
+    fun cancelScrollJobs() {
+        resetScrollJob?.cancel()
+        resetScrollJob = null
+        cancelInertia()
+    }
+
+    fun launchInertia(scope: CoroutineScope, rawInitialSpeedPxPerMs: Double) {
+        cancelInertia()
+        val initialSpeed = if (abs(rawInitialSpeedPxPerMs) < AmllMinimumInertiaSpeedPxPerMs) {
+            0.0
+        } else {
+            rawInitialSpeedPxPerMs
+        }
+        inertiaJob = scope.launch {
+            var speed = initialSpeed
+            var previousFrameNanos = withFrameNanos { it }
+            while (true) {
+                val currentFrameNanos = withFrameNanos { it }
+                ensureActive()
+                val deltaMs = amllFrameDeltaMillis(previousFrameNanos, currentFrameNanos)
+                previousFrameNanos = currentFrameNanos
+                val step = advanceAmllInertiaFrame(
+                    scrollOffsetPx = scrollOffsetPx,
+                    speedPxPerMs = speed,
+                    deltaMs = deltaMs,
+                    minimumPx = scrollMinPx,
+                    maximumPx = scrollMaxPx,
+                )
+                if (step.finished) {
+                    isUserScrolling = false
+                    inertiaJob = null
+                    return@launch
+                }
+                scrollOffsetPx = step.scrollOffsetPx
+                speed = step.speedPxPerMs
+                if (step.shouldLayout) requestLayout(sync = true, force = true)
+            }
+        }
     }
 
     fun ensureGroupMeasurementSlots(count: Int) {
@@ -497,6 +610,7 @@ internal fun shouldShowAmllFocusOutline(
 /**
  * The scrolling lyric list.
  *
+ * [positionState] is the live playback clock in milliseconds, or null when unavailable.
  * [onSeek] receives the start time of a line the user clicked, tapped, or activated from the
  * keyboard. [onInteraction] is the host's cue to show its controls; it fires for a click or tap on
  * the space between lines and for keyboard input, never for a seek: choosing a line is an action
@@ -507,8 +621,7 @@ internal fun shouldShowAmllFocusOutline(
 fun AmllLyricViewport(
     document: AmllLyricDocument,
     mediaId: String,
-    sampledPositionMs: Long,
-    positionState: State<Long>,
+    positionState: State<Long?>,
     isPlaying: Boolean,
     parameters: AmllLyricVisualParameters,
     androidPresentation: Boolean,
@@ -516,7 +629,6 @@ fun AmllLyricViewport(
     onInteraction: () -> Unit,
     modifier: Modifier = Modifier,
     alwaysPostpositionBackground: Boolean = false,
-    seekGeneration: Long = 0L,
     accessibility: AmllLyricAccessibilityLabels = AmllLyricAccessibilityLabels(),
     seekEnabled: Boolean = true,
 ) {
@@ -533,23 +645,21 @@ fun AmllLyricViewport(
     val touchClickThresholdPx = with(density) {
         (AmllDomTouchClickThresholdCssPx.dp).toPx().toDouble()
     }
-    val engine = remember(
-        document.groups,
-        mediaId,
-        alwaysPostpositionBackground,
-    ) {
-        AmllPlayerEngine(
+    val runtime = remember(document, mediaId, alwaysPostpositionBackground) {
+        val initialPositionMs = Snapshot.withoutReadObservation { positionState.value }
+        val engine = AmllPlayerEngine(
             initialAlwaysPostpositionBackground = alwaysPostpositionBackground,
         ).also {
             it.setGroups(
                 groups = document.groups,
-                initialTimeMs = sampledPositionMs.toDouble(),
+                initialTimeMs = initialPositionMs?.toDouble() ?: 0.0,
                 // Core computes this over every optimized line before grouping can replace BG rows.
                 isNonDynamic = document.lines.all { line -> line.words.size <= 1 },
             )
         }
+        AmllViewportRuntime(engine, initialPositionMs)
     }
-    val runtime = remember(engine) { AmllViewportRuntime(engine) }
+    val engine = runtime.engine
     val hasDuetLine = remember(document.lines) { document.lines.any(AmllLyricLine::isDuet) }
     val hoverTracker = remember(document.groups) { AmllHoverTracker() }
     val blurEffects = remember { AmllBlurEffectCache() }
@@ -623,9 +733,6 @@ fun AmllLyricViewport(
             if (sizesRegistered) runtime.requestLayout(sync = true, force = false)
         }
     }
-    var inactiveWordPositionMs by remember(engine) {
-        mutableLongStateOf(sampledPositionMs)
-    }
     var keyboardIndex by remember(document.groups) { mutableIntStateOf(0) }
     var focusedKeyboardIndex by remember(document.groups) { mutableStateOf<Int?>(null) }
     var pendingKeyboardFocusIndex by remember(document.groups) { mutableStateOf<Int?>(null) }
@@ -637,33 +744,11 @@ fun AmllLyricViewport(
     val viewportHoverSource = remember { MutableInteractionSource() }
     val isViewportHovered by viewportHoverSource.collectIsHoveredAsState()
     val scope = rememberCoroutineScope()
-    var resetScrollJob by remember { mutableStateOf<Job?>(null) }
-    var inertiaGeneration by remember { mutableIntStateOf(0) }
-    var isPageVisible by remember(engine) { mutableStateOf(true) }
+    var isPageVisible by remember(runtime) { mutableStateOf(true) }
+    var pageResyncRevision by remember(runtime) { mutableLongStateOf(0L) }
 
-    fun invalidateLayout(sync: Boolean = false, force: Boolean = false) {
-        runtime.requestLayout(sync = sync, force = force)
-    }
-
-    fun beginScrollHandler(): Boolean {
-        if (!runtime.allowScroll) return false
-        runtime.isScrolled = true
-        resetScrollJob?.cancel()
-        resetScrollJob = scope.launch {
-            delay(AmllScrollResetMillis)
-            // BaseLyricPlayer.beginScrollHandler intentionally does not layout and does not
-            // clear isUserScrolling when this timeout elapses.
-            runtime.isScrolled = false
-            runtime.scrollOffsetPx = 0.0
-        }
-        return true
-    }
-
-    fun resetScroll() {
-        inertiaGeneration += 1
-        runtime.resetScrollState()
-        resetScrollJob?.cancel()
-        resetScrollJob = null
+    DisposableEffect(runtime) {
+        onDispose { runtime.cancelScrollJobs() }
     }
 
     fun requestGroupFocus(
@@ -695,63 +780,27 @@ fun AmllLyricViewport(
             requestGroupFocus(target = index, showFocusOutline = false)
         }
         submitSeek(mediaId, line.sourceStartTimeMs)
-        resetScroll()
-        invalidateLayout(sync = true, force = false)
+        runtime.resetScrollState()
+        runtime.requestLayout(sync = true)
     }
 
-    fun launchInertia(rawInitialSpeedPxPerMs: Double) {
-        val scrollId = ++inertiaGeneration
-        val initialSpeed = if (
-            abs(rawInitialSpeedPxPerMs) < AmllMinimumInertiaSpeedPxPerMs
-        ) {
-            0.0
-        } else {
-            rawInitialSpeedPxPerMs
-        }
-        scope.launch {
-            var speed = initialSpeed
-            var previousFrameNanos = withFrameNanos { it }
-            while (true) {
-                val currentFrameNanos = withFrameNanos { it }
-                if (scrollId != inertiaGeneration) return@launch
-                val deltaMs = amllFrameDeltaMillis(
-                    previousFrameNanos = previousFrameNanos,
-                    currentFrameNanos = currentFrameNanos,
-                )
-                previousFrameNanos = currentFrameNanos
-                val step = advanceAmllInertiaFrame(
-                    scrollOffsetPx = runtime.scrollOffsetPx,
-                    speedPxPerMs = speed,
-                    deltaMs = deltaMs,
-                    minimumPx = runtime.scrollMinPx,
-                    maximumPx = runtime.scrollMaxPx,
-                )
-                if (step.finished) {
-                    runtime.isUserScrolling = false
-                    return@launch
-                }
-                runtime.scrollOffsetPx = step.scrollOffsetPx
-                speed = step.speedPxPerMs
-                if (step.shouldLayout) {
-                    invalidateLayout(sync = true, force = true)
+    LaunchedEffect(runtime, positionState, isPlaying, isPageVisible) {
+        var appliedPageResync = 0L
+        snapshotFlow {
+            val anchor = if (isPlaying && isPageVisible) (positionState as? AmllPlaybackClock)?.anchor else null
+            Triple(positionState.value, anchor, pageResyncRevision)
+        }.collectLatest { (position, anchor, resync) ->
+            var now = SystemClock.uptimeMillis()
+            runtime.presentSample(position, anchor, now, forceSeek = resync != appliedPageResync)
+            appliedPageResync = resync
+            // Only the visible lyric viewport requests display frames. Stop on pause, seek,
+            // a replacement sample or a short gap. Never poll the player from a frame.
+            while (anchor != null && anchor.needsFrame(now)) {
+                withFrameNanos {
+                    now = SystemClock.uptimeMillis()
+                    runtime.presentSample(position, anchor, now)
                 }
             }
-        }
-    }
-
-    val latestSeekGeneration by rememberUpdatedState(seekGeneration)
-    val latestSampledPosition by rememberUpdatedState(sampledPositionMs)
-    val appliedSeekGeneration = remember(engine) { longArrayOf(seekGeneration) }
-    LaunchedEffect(engine, positionState) {
-        snapshotFlow { latestSeekGeneration to positionState.value }.collect { (generation, position) ->
-            val isSeek = generation != appliedSeekGeneration[0]
-            appliedSeekGeneration[0] = generation
-            // The host may not yet have emitted its first interpolated frame after a seek.
-            val timelinePositionMs = if (isSeek) latestSampledPosition else position
-            val timeUpdate = engine.setTime(timelinePositionMs.toDouble(), isSeek = isSeek)
-            if (timeUpdate.shouldRefreshInactiveWords) inactiveWordPositionMs = timelinePositionMs
-            if (timeUpdate.shouldResetScroll) resetScroll()
-            if (timeUpdate.shouldLayout) runtime.requestLayout()
         }
     }
 
@@ -838,7 +887,7 @@ fun AmllLyricViewport(
                 // A DOM wheel listener on the original lyric element does not receive events
                 // whose topmost target belongs to an overlay sibling. Compose has one canvas,
                 // so its hit-tested hover state is the available equivalent gate.
-                if (!isViewportHovered || !beginScrollHandler()) {
+                if (!isViewportHovered || !runtime.beginScrollHandler(scope)) {
                     false
                 } else {
                     val translated = translateAmllWheelDelta(
@@ -847,29 +896,15 @@ fun AmllLyricViewport(
                     )
                     runtime.scrollOffsetPx += translated.deltaPx
                     runtime.clampScroll()
-                    invalidateLayout(sync = translated.sync, force = false)
+                    runtime.requestLayout(sync = translated.sync)
                     true
                 }
             },
             onPageVisibilityChanged = { visible, forceResync ->
                 isPageVisible = visible
                 if (visible && forceResync) {
-                    // LyricPlayerBase.onPageShow calls setCurrentTime(currentTime, true).
-                    val timelinePositionMs = sampledPositionMs
-                    val timeUpdate = engine.setTime(
-                        timeMs = timelinePositionMs.toDouble(),
-                        isSeek = true,
-                    )
-                    if (timeUpdate.shouldRefreshInactiveWords) {
-                        inactiveWordPositionMs = timelinePositionMs
-                    }
-                    if (timeUpdate.shouldResetScroll) {
-                        resetScroll()
-                    }
-                    if (timeUpdate.shouldLayout) {
-                        runtime.requestLayout()
-                    }
-                    publishFrame(engine.currentFrame())
+                    // Reapply the current clock sample as a seek without a separate stale sample.
+                    pageResyncRevision += 1L
                 }
             },
         )
@@ -890,7 +925,7 @@ fun AmllLyricViewport(
             },
         )
         .hoverable(viewportHoverSource)
-        .pointerInput(onInteraction, touchClickThresholdPx) {
+        .pointerInput(runtime, onInteraction, touchClickThresholdPx) {
             var activePointerId: PointerId? = null
             var startPointerPosition = Offset.Zero
             var pressedOnLine = false
@@ -940,12 +975,12 @@ fun AmllLyricViewport(
                 }
             }
         }
-        .pointerInput(document.groups, mediaId, composeWheelDeltaMode) {
+        .pointerInput(runtime, composeWheelDeltaMode) {
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent()
                     if (event.type != PointerEventType.Scroll) continue
-                    if (!beginScrollHandler()) continue
+                    if (!runtime.beginScrollHandler(scope)) continue
                     val deltaY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
                     val translated = translateAmllWheelDelta(
                         deltaY = deltaY.toDouble(),
@@ -953,7 +988,7 @@ fun AmllLyricViewport(
                     )
                     runtime.scrollOffsetPx += translated.deltaPx
                     runtime.clampScroll()
-                    invalidateLayout(sync = translated.sync, force = false)
+                    runtime.requestLayout(sync = translated.sync)
                     event.changes.forEach { it.consume() }
                 }
             }
@@ -974,9 +1009,9 @@ fun AmllLyricViewport(
                         val down = event.changes.firstOrNull { change ->
                             change.type == PointerType.Touch && change.changedToDown()
                         }
-                        if (down != null && beginScrollHandler()) {
+                        if (down != null && runtime.beginScrollHandler(scope)) {
                             activeTouchId = down.id
-                            inertiaGeneration += 1
+                            runtime.cancelInertia()
                             runtime.isUserScrolling = true
                             startScrollOffsetPx = runtime.scrollOffsetPx
                             startTouchPosition = down.position
@@ -985,7 +1020,7 @@ fun AmllLyricViewport(
                             scrollSpeedPxPerMs = 0.0
                             exceededTapThreshold = false
                             down.consume()
-                            invalidateLayout(sync = true, force = true)
+                            runtime.requestLayout(sync = true, force = true)
                         }
                         continue
                     }
@@ -1000,9 +1035,9 @@ fun AmllLyricViewport(
                     )
                     if (end != null) {
                         activeTouchId = null
-                        if (end == AmllTouchEnd.CANCEL || !beginScrollHandler()) {
+                        if (end == AmllTouchEnd.CANCEL || !runtime.beginScrollHandler(scope)) {
                             runtime.isUserScrolling = false
-                            invalidateLayout(sync = true, force = true)
+                            runtime.requestLayout(sync = true, force = true)
                         } else {
                             change.consume()
                             if (end == AmllTouchEnd.TAP) {
@@ -1022,7 +1057,7 @@ fun AmllLyricViewport(
                                     onInteraction()
                                 }
                             } else {
-                                launchInertia(scrollSpeedPxPerMs)
+                                runtime.launchInertia(scope, scrollSpeedPxPerMs)
                             }
                         }
                         continue
@@ -1034,7 +1069,7 @@ fun AmllLyricViewport(
                             current = change.position,
                             thresholdPx = touchClickThresholdPx,
                         )
-                        if (beginScrollHandler()) {
+                        if (runtime.beginScrollHandler(scope)) {
                             change.consume()
                             val currentY = change.position.y.toDouble()
                             runtime.scrollOffsetPx = computeAmllTouchScrollOffset(
@@ -1051,13 +1086,13 @@ fun AmllLyricViewport(
                             }
                             lastMoveYPx = currentY
                             lastMoveTimeMs = change.uptimeMillis
-                            invalidateLayout(sync = true, force = true)
+                            runtime.requestLayout(sync = true, force = true)
                         }
                     }
                 }
             }
         }
-        .pointerInput(document.groups) {
+        .pointerInput(runtime) {
             awaitPointerEventScope {
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -1157,8 +1192,8 @@ fun AmllLyricViewport(
                     group = group,
                     presentation = groupPresentations[index],
                     blurEffects = blurEffects,
-                    positionState = positionState,
-                    inactiveWordPositionMs = inactiveWordPositionMs,
+                    positionState = runtime.wordPositionState,
+                    inactiveWordPositionMs = runtime.inactiveWordPositionMs,
                     isPlaying = isPlaying,
                     parameters = parameters,
                     androidPresentation = androidPresentation,
@@ -1203,6 +1238,7 @@ fun AmllLyricViewport(
                             }
                         }
                     },
+                    gestureKey = runtime,
                     seekEnabled = seekEnabled,
                     onClick = {
                         clickGroup(index, requestPointerFocus = true)
@@ -1423,6 +1459,7 @@ private fun AmllLyricGroupContent(
     accessibility: AmllLyricAccessibilityLabels,
     accessibilityLabel: String,
     onFocusChanged: (Boolean) -> Unit,
+    gestureKey: AmllViewportRuntime,
     seekEnabled: Boolean,
     onClick: () -> Unit,
 ) {
@@ -1508,7 +1545,7 @@ private fun AmllLyricGroupContent(
                 )
             }
         }
-        .pointerInput(group.id, seekEnabled) {
+        .pointerInput(gestureKey, group.id, seekEnabled) {
             if (!seekEnabled) return@pointerInput
             detectTapGestures(
                 onPress = {

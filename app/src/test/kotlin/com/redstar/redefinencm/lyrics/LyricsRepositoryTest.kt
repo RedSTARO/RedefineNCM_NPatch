@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 package com.redstar.redefinencm.lyrics
 
+import com.redstar.redefinencm.HostLyricPayload
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
@@ -18,6 +19,7 @@ import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -127,6 +129,75 @@ class LyricsRepositoryTest {
         assertEquals("AB", doc.lines.single().mainText)
         assertEquals("T", doc.lines.single().translatedText)
         assertNull(doc.lines.single().romanText)
+    }
+
+    @Test fun loadedNativeLyricsAvoidFetchingAndDoNotRequireNetworkOptions() = runBlocking {
+        val repo = LyricsRepository { _, _ -> throw AssertionError("unexpected network") }
+        val host = HostLyricPayload("[00:05.00]L", "[5000,800](5000,400,0)A(5400,400,0)B",
+            "[00:05.00]lrc version", "[00:05.00]host translation", "", "[00:05.00]host roman")
+        val line = repo.load(30L, null, false, false, true, false, host).document().lines.single()
+        assertEquals("AB", line.mainText)
+        assertEquals(listOf(5_000L, 5_400L), line.words.map { it.startTimeMs })
+        assertEquals("host translation", line.translatedText)
+        assertNull(line.romanText)
+        val embedded = repo.load(30L, "[00:05.00]Embedded", true, true, true, false, host)
+        assertEquals("Embedded", embedded.document().lines.single().mainText)
+        assertEquals(LyricsState.Missing, repo.load(null, null, true, true, true, false, host))
+    }
+
+    @Test fun formattedFastHitIsScopedToExactSongSourcesAndDisplayOptions() = runBlocking {
+        var calls = 0
+        val repo = LyricsRepository { _, _ -> calls++; official }
+        val first = repo.read(1L, roman = false)
+        assertSame(first, repo.cached(1L, null, true, false, true, false))
+        assertSame(first, repo.read(1L, roman = false))
+        assertNull(repo.cached(2L, null, true, false, true, false))
+        assertNull(repo.cached(null, null, true, false, true, false))
+        assertNull(repo.cached(1L, null, false, false, true, false))
+        assertNull(repo.cached(1L, "[00:02]local", true, false, true, false))
+        assertNull(repo.cached(1L, null, true, true, true, false))
+        assertNull(repo.cached(1L, null, true, false, false, false))
+        assertEquals(1, calls)
+    }
+
+    @Test fun nativeFastHitRequiresTheCurrentBoundPayloadNotJustItsSongId() = runBlocking {
+        val repo = LyricsRepository { _, _ -> throw AssertionError("unexpected network") }
+        val bound = HostLyricPayload("[00:02]A", "", "", "", "", "")
+        val result = repo.load(30L, null, false, false, true, false, bound)
+        assertSame(result, repo.cached(30L, null, false, false, true, false, bound.copy()))
+        assertNull(repo.cached(30L, null, false, false, true, false))
+        assertNull(repo.cached(30L, null, false, false, true, false, bound.copy(lrc = "[00:02]B")))
+        assertNull(repo.cached(31L, null, false, false, true, false, bound))
+    }
+
+    @Test fun definitiveCommunityMissIsCachedBrieflyWithoutHidingOfficialFallback() = runBlocking {
+        var now = 0L
+        val calls = mutableListOf<LyricEndpoint>()
+        val repo = LyricsRepository(elapsedMs = { now }) { endpoint, _ ->
+            calls += endpoint
+            if (endpoint == LyricEndpoint.TTML) null else official
+        }
+        repeat(2) { assertEquals("A", repo.read(amll = true).document().lines.single().mainText) }
+        assertEquals(listOf(LyricEndpoint.TTML, LyricEndpoint.NETEASE), calls)
+        assertEquals("A", repo.cached(1L, null, true, true, true, true)?.document()?.lines?.single()?.mainText)
+        now += 60_000L
+        assertNull(repo.cached(1L, null, true, true, true, true))
+        assertEquals("A", repo.read(amll = true).document().lines.single().mainText)
+        assertEquals(listOf(LyricEndpoint.TTML, LyricEndpoint.NETEASE, LyricEndpoint.TTML), calls)
+    }
+
+    @Test fun aSlowCommunityRequestDoesNotBlockAnEnabledOfficialFallbackForItsFullTimeout() = runBlocking {
+        withTimeout(2_000L) {
+            val stoppedCommunity = CompletableDeferred<Unit>()
+            val repo = LyricsRepository(ttmlFallbackWaitMs = 100L) { endpoint, _ ->
+                if (endpoint == LyricEndpoint.TTML) {
+                    try { awaitCancellation() } finally { stoppedCommunity.complete(Unit) }
+                }
+                official
+            }
+            assertEquals("A", repo.read(amll = true).document().lines.single().mainText)
+            stoppedCommunity.await()
+        }
     }
 
     @Test fun invalidTtmlFallsBackOnlyWhenPermittedAndDoesNotPoisonRetries() = runBlocking {

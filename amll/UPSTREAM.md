@@ -9,3 +9,5 @@
 3. 背景输入复用播放页的同一份软件位图（现取自宿主唱片），去掉 Coil URI 请求和视频入口，保留 Android 的扩展裁剪、饱和度、预模糊缓存、低版本多次下采样、亮度和遮罩。不创建另一路媒体播放。
 4. 改用 AndroidX Compose 和 Android library 构建，xmlutil 固定 `0.91.3`。从仓库根目录运行 `./gradlew :amll:testDebugUnitTest` 可执行 12 组上游测试。更新时同时核对 KMP 的 gitlink、上游 notices 及该目录下的 Android 差异。
 5. Android 视口把行位移放在外层，透明度和模糊放在内层，避免屏幕外的原始行坐标使 `saveLayer` 提前裁剪当前行。[播放页绘制测试](../app/src/test/kotlin/com/redstar/redefinencm/ui/PlayerScreenTest.kt) 在歌词区域检查当前行的亮像素，防止只验证语义节点存在、实际没有字形。平台事件桥改为 `Modifier` 扩展，两个渲染入口的 `modifier` 调整为第一个可选参数。
+
+2026-12-16：视口统一消费可空的实时播放位置，同一次观测处理跳转和高亮，不把缺失样本当作回到零。手动滑动的恢复计时到点后主动重排，暂停时不依赖下一次播放回调。释放视口时取消本曲的滚动计时与惯性任务。

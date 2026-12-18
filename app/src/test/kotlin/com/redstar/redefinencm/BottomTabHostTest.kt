@@ -46,12 +46,12 @@ class BottomTabHostTest {
     }
 
     @Test fun filtersBeforeIndexingAndUsesFreshRowsWithoutChangingCachedList() {
-        val initial = BottomTabs(app)
+        val initial = BottomTabs(app, hardSlim = false)
         val first = bind(initial)!!
         assertNull(first(listOf(full, true)))
         initial.select("look", true)
         assertNull(first(listOf(full, true)))
-        val restarted = BottomTabs(app)
+        val restarted = BottomTabs(app, hardSlim = false)
         val update = bind(restarted)!!
         val args = update(listOf(full, true))!!
         assertEquals(true, args[1])
@@ -64,8 +64,24 @@ class BottomTabHostTest {
         assertEquals(listOf("首页", "直播", "我的音乐"), restarted.editor.value.tabs.map { it.label })
     }
 
+    @Test fun fixedExclusionsPrecedeIndexingAndSurviveAllowListAndReset() {
+        val social = Item("social", "社区")
+        val source = listOf(main, live, social, Item("explore", "短视频"), mine)
+        val normal = BottomTabs(app, hardSlim = false)
+        assertNull(bind(normal)!!(listOf(source, false)))
+        normal.mode(true)
+        val slim = BottomTabs(app, hardSlim = true)
+        assertEquals(listOf("main", "social", "mine"), slim.editor.value.tabs.map { it.id })
+        val apply = bind(slim)!!
+        assertEquals(listOf(main, social, mine), apply(listOf(source, true))!![0])
+        slim.reset()
+        val restart = bind(BottomTabs(app, hardSlim = true))!!
+        assertEquals(listOf(main, mine), restart(listOf(full + Item("mlog", "新内容"), false))!![0])
+        assertNull(restart(listOf(full + Item("unknown", "短视频"), false)))
+    }
+
     @Test fun unrelatedOrInvalidModelsLeaveCurrentChoicesIntact() {
-        val tabs = BottomTabs(app)
+        val tabs = BottomTabs(app, hardSlim = false)
         assertNull(bind(tabs, Item::class.java))
         val apply = bind(tabs)!!
         assertNull(apply(listOf(full, false)))

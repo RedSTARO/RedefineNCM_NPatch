@@ -67,6 +67,19 @@ class HomeSlimTest {
         assertTrue(gates.hits.isEmpty())
     }
 
+    @Test fun mediaFeedVariantsKeepMusicAndSocialCards() {
+        val circle = card("HOMEPAGE_BLOCK_CIRCLE")
+        val music = card("HOMEPAGE_SLIDE_PLAYLIST").put("blockName", "Mlog")
+        val source = JSONArray().put(card("HOMEPAGE_BLOCK_SHORT_VIDEO")).put(circle)
+            .put(card("HOMEPAGE_LOCAL_CUSTOM_RN").put("blockName", "精选 MLOG"))
+            .put(card("HOMEPAGE_BLOCK_LOOK_LIVE")).put(music)
+        val args = checkNotNull(filteredHomeArgs(listOf(source, true), Gates("home.mlog", "home.live")))
+        val kept = args[0] as JSONArray
+        assertEquals(2, kept.length())
+        assertSame(circle, kept.get(0))
+        assertSame(music, kept.get(1))
+    }
+
     @Test fun combinedAndStandalonePodcastBookAndVoiceCardsUseIndependentFlags() {
         val source = JSONArray().put(card("SLIDE_PODCAST_VOICE_MORE_TAB"))
             .put(card("HOMEPAGE_LOCAL_CUSTOM_RN").put("blockName", "听书精选"))

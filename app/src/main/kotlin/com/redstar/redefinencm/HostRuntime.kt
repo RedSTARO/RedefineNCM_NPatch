@@ -42,6 +42,7 @@ internal class HostRuntime(
     private var pending: LayoutProbe? = null
     private val lyrics = LyricsRepository()
     private val routes = WeakHashMap<Activity, Route>()
+    private val mainPages = mutableMapOf<Activity, MainPages>()
     private val connection = PlaybackConnection { value ->
         if (value == null) token = null
         front?.update(value)
@@ -67,7 +68,8 @@ internal class HostRuntime(
         routes.getOrPut(activity) { Route() }.apply {
             settings = true; slimSettings = false; tabEditor = false; native = false
         }
-        if (pending?.activity === activity || front?.activity === activity) {
+        if (pending?.activity === activity || front?.activity === activity || mainPages[activity]?.resumed == true) {
+            mainPages[activity]?.pause()
             stop()
             activity.window.decorView.post {
                 if (!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus()) onActivityResumed(activity)
@@ -81,10 +83,15 @@ internal class HostRuntime(
         if (routes[activity]?.native == true || activity.isFinishing || activity.isDestroyed) return
         try {
             receive(activity, activity.intent)
+            // The launcher aliases all instantiate MainActivity. Keep its page geometry
+            // across pauses (including the player and the settings shortcut).
+            val main = activity.javaClass.name == "$HOST_CODE.activity.MainActivity"
+            if (main) mainPages.getOrPut(activity) { MainPages(activity, slim) }.resume()
             if (routes[activity]?.let { it.settings && !it.playback } == true) {
                 mount(activity, SurfaceKind.SETTINGS)
                 return
             }
+            if (main) return
             pending = LayoutProbe(activity)
             pending?.start()
         } catch (error: Exception) {
@@ -196,6 +203,10 @@ internal class HostRuntime(
         return token == match
     }
 
+    fun artworkReady(activity: Activity) {
+        front?.takeIf { it.activity === activity && it.needsSession }?.discovered()
+    }
+
     private fun fail(activity: Activity, e: Throwable) {
         // Never include exception messages, URIs, or host metadata in diagnostics.
         val where = e.stackTrace.take(5).joinToString(" <- ") { "${it.className}.${it.methodName}:${it.lineNumber}" }
@@ -213,10 +224,12 @@ internal class HostRuntime(
     }
 
     override fun onActivityPaused(activity: Activity) {
+        mainPages[activity]?.pause()
         if (front?.activity === activity || pending?.activity === activity) stop()
     }
     override fun onActivityDestroyed(activity: Activity) {
         onActivityPaused(activity)
+        mainPages.remove(activity)?.close()
         routes.remove(activity)
     }
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

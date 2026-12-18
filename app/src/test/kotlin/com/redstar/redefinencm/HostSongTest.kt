@@ -147,6 +147,20 @@ class HostSongTest {
         assertNull(song.read())
     }
 
+    @Test fun invisibleOrAmbiguousControlGroupsDoNotSupplyLabels() {
+        assertNotNull(song.read())
+        info.alpha = 0f
+        assertNull(song.read())
+        info.alpha = 1f
+        assertNotNull(song.read())
+        val duplicate = FrameLayout(activity).apply { id = info.id }
+        controls.addView(duplicate)
+        duplicate.layout(0, 0, 339, 168)
+        assertNull(song.read())
+        controls.removeView(duplicate)
+        assertNotNull(song.read())
+    }
+
     @Test fun ambiguousOrDetachedPageDoesNotRetainLastTrack() {
         assertNotNull(song.read())
         val duplicate = TextView(activity).apply { id = title.id; text = "其他" }

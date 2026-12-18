@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,6 +79,7 @@ import com.leejlredstar.redefinencm.kmp.ui.icon.AppIcons
 import com.leejlredstar.redefinencm.kmp.ui.theme.DarkColors
 import com.leejlredstar.redefinencm.kmp.ui.theme.DeclareSystemBarBackground
 import com.leejlredstar.redefinencm.kmp.ui.theme.buildContentAccentPalette
+import com.redstar.redefinencm.lyrics.LyricsState
 
 private const val AmllControllerAutoHideMillis = 3_600L
 private const val AndroidPortraitLyricFontSizeLimitDp = 36f
@@ -92,13 +94,20 @@ internal fun NativeAmllScreen(
 ) {
     val metadata by player.currentMedia
     val (lyricUiState, document, untimedLyricLines) = rememberPlaybackLyrics(player, metadata?.id)
+    val lyricCount = untimedLyricLines.size.takeIf { it > 0 } ?: document.groups.size
+    val pending = lyricUiState == LyricsState.Loading
+    var lastLyricCount by remember { mutableIntStateOf(0) }
+    SideEffect { if (!pending) lastLyricCount = lyricCount }
 
     var controllerRevealRequest by remember { mutableIntStateOf(0) }
     val reducedMotion = !player.motion || rememberReducedMotionEnabled()
 
     val isPlaying by player.isPlaying
     val loadedArtwork = rememberAmllArtworkPalette(player.artwork)
-    val artwork = rememberDisplayedAmllPalette(loadedArtwork, keepWhileLoading = !reducedMotion)
+    // If both inputs are arriving, keep only the old colors, never the old words or cover.
+    val artwork = rememberDisplayedAmllPalette(
+        loadedArtwork.takeUnless { pending && player.artwork == null }, keepWhileLoading = true,
+    )
     val accent by animateColorAsState(
         targetValue = artwork.accent ?: DarkColors.primaryContainer,
         animationSpec = if (reducedMotion) snap() else MaterialTheme.motionScheme.slowEffectsSpec(),
@@ -140,9 +149,9 @@ internal fun NativeAmllScreen(
                     0
                 }
                 // Use lyric groups, not translations/background vocals, to judge the amount of text.
-                val lyricCount = if (untimedLyrics) untimedLyricLines.size else document.groups.size
                 val (lyricPane, controlsPane) = nativeAmllPanes(
-                    full, density, fold, isWidePlaybackViewport(windowWidth, windowHeight), lyricCount,
+                    full, density, fold, isWidePlaybackViewport(windowWidth, windowHeight),
+                    if (pending) lastLyricCount else lyricCount,
                 )
                 val sharedPane = lyricPane == controlsPane
                 val lyricViewport = amllLyricViewport(lyricPane, statusBarOverlap, fold)
@@ -153,7 +162,7 @@ internal fun NativeAmllScreen(
                 val layout = nativeAmllReflowLayout(full, lyricPane, controlsPane, density)
                 val shortLyrics = layout.shortLyrics
                 // Keep the retry button reachable under large system fonts even on tall narrow panes.
-                val scrollPanel = shortLyrics || (!hasLyrics && (layout.compactIsland || density.fontScale > 1.3f))
+                val scrollPanel = shortLyrics || (!pending && !hasLyrics && (layout.compactIsland || density.fontScale > 1.3f))
                 val limitIslandHeight = sharedPane && scrollPanel
                 val hasSpace = controlsPane.width > 0 && controlsPane.height > 0
                 val reflow = rememberPlaybackReflow(
@@ -228,6 +237,7 @@ internal fun NativeAmllScreen(
                         Box(overlay.widthIn(max = 560.dp).fillMaxWidth()) {
                             LyricStateOverlay(
                                 state = lyricUiState,
+                                selection = player.selection,
                                 hasMedia = metadata != null,
                                 onRetry = player::retry,
                             )

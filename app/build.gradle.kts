@@ -14,6 +14,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 2
         versionName = "0.2.0"
+        buildConfigField("boolean", "HARD_SLIM", providers.gradleProperty("hardSlim").orElse("false").get().toBooleanStrict().toString())
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

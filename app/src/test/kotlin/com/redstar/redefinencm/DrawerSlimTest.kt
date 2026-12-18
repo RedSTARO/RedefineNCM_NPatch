@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DrawerSlimTest {
-    enum class Kind { VIP, DYNAMIC_ITEM, GROUP, STORE, MESSAGE, SETTING, LOGOUT, MY_ORDER }
+    enum class Kind { VIP, DYNAMIC_ITEM, GROUP, STORE, MESSAGE, SETTING, LOGOUT, MY_ORDER, CLOCK_PLAY, ALARM_CLOCK }
     class Row(val enumType: Kind, val group: Int, val data: Any? = null)
     class Entry(val entry: Dynamic)
     class Dynamic(val name: String)
@@ -63,6 +63,19 @@ class DrawerSlimTest {
                 updates[method.name] = intercept
             }
         })
+    }
+
+    @Test fun deviceToolsDoNotRemoveAlarmOrBluetoothPrivacyControls() {
+        val alarm = Row(Kind.ALARM_CLOCK, 2)
+        val timer = Row(Kind.CLOCK_PLAY, 2)
+        val bluetooth = Row(Kind.DYNAMIC_ITEM, 1, Entry(Dynamic("蓝牙设备")))
+        val privacy = Row(Kind.DYNAMIC_ITEM, 3, Entry(Dynamic("蓝牙设备")))
+        val source = listOf(alarm, timer, bluetooth, privacy)
+        assertSame(source, drawer(source))
+        off += hits.keys.filter { parentChoice(it) == 60 }
+        assertEquals(listOf(alarm, privacy), drawer(source))
+        off.clear()
+        assertSame(source, drawer(source))
     }
 
     @Test fun drawerIsOptInAndNeverReadsPrivacyOrOrdersAsBusinessRows() {

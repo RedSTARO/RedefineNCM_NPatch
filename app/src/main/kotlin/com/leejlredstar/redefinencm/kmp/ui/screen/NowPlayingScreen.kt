@@ -71,10 +71,14 @@ import com.redstar.redefinencm.amll.rememberReducedMotionEnabled
 import com.leejlredstar.redefinencm.kmp.ui.theme.DeclareSystemBarBackground
 import com.leejlredstar.redefinencm.kmp.i18n.strings
 import com.leejlredstar.redefinencm.kmp.player.MediaInfo
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
 import com.leejlredstar.redefinencm.kmp.player.PlatformPlayer
 import com.leejlredstar.redefinencm.kmp.ui.component.ExpressiveArtwork
 import com.leejlredstar.redefinencm.kmp.ui.component.ExpressiveLayout
 import com.leejlredstar.redefinencm.kmp.ui.component.NowPlayingUiState
+import com.leejlredstar.redefinencm.kmp.ui.component.PlayModeButton
 import com.leejlredstar.redefinencm.kmp.ui.component.formatPlaybackClock
 import com.leejlredstar.redefinencm.kmp.ui.component.rememberNowPlayingUiState
 import com.leejlredstar.redefinencm.kmp.ui.component.rememberSeekDragState
@@ -219,6 +223,7 @@ internal fun NowPlayingScreen(
                 palette = darkPalette,
                 artwork = { modifier ->
                     NowPlayingArtwork(
+                        player = player,
                         media = media,
                         isPlaying = nowPlaying.isPlaying,
                         palette = darkPalette,
@@ -267,6 +272,7 @@ internal fun NowPlayingScreen(
             })
             val artwork: @Composable (Modifier) -> Unit = { modifier ->
                 NowPlayingArtwork(
+                    player = player,
                     media = media,
                     isPlaying = nowPlaying.isPlaying,
                     palette = palette,
@@ -599,6 +605,7 @@ internal fun CollapsePlayerButton(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun NowPlayingArtwork(
+    player: PlatformPlayer,
     media: MediaInfo?,
     isPlaying: Boolean,
     palette: ContentAccentPalette,
@@ -609,6 +616,7 @@ private fun NowPlayingArtwork(
     landscape: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val controls by rememberUpdatedState(player)
     val restingScale = when {
         isPlaying || media == null || (landscape && reducedMotion) -> 1f
         landscape -> 0.96f
@@ -637,6 +645,21 @@ private fun NowPlayingArtwork(
                     alpha = 0.32f,
                 ),
             )
+            .pointerInput(player.playbackOccurrence.value, media?.id, player.canNext, player.canPrevious) {
+                if (!player.canNext && !player.canPrevious) return@pointerInput
+                val threshold = 56.dp.toPx().coerceAtMost(size.width * .3f)
+                var delta = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { delta = 0f },
+                    onHorizontalDrag = { change, distance -> delta += distance; change.consume() },
+                    onDragEnd = {
+                        when {
+                            delta < -threshold && controls.canNext -> controls.seekToNext()
+                            delta > threshold && controls.canPrevious -> controls.seekToPrevious()
+                        }
+                    },
+                )
+            }
             .then(if (onOpenLyrics == null) Modifier else Modifier.clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1010,12 +1033,9 @@ private fun NowPlayingToolbar(
             disabledContentColor = disabledInk,
         )
         val actionSize = Modifier.size(ExpressiveLayout.MinimumTouchTarget)
-        FilledIconToggleButton(
-            checked = player.shuffleEnabled,
-            onCheckedChange = { player.changeMode() },
+        PlayModeButton(
+            player = player,
             modifier = actionSize,
-            shapes = IconButtonDefaults.toggleableShapes(),
-            enabled = player.canChangeMode,
             colors = IconButtonDefaults.filledIconToggleButtonColors(
                 containerColor = Color.Transparent,
                 contentColor = palette.onQuietContainer,
@@ -1024,12 +1044,7 @@ private fun NowPlayingToolbar(
                 checkedContainerColor = palette.container,
                 checkedContentColor = palette.onContainer,
             ),
-        ) {
-            Icon(
-                imageVector = if (player.shuffleEnabled) AppIcons.ShuffleOn else AppIcons.Shuffle,
-                contentDescription = player.playModeLabel ?: strings.shuffle,
-            )
-        }
+        )
         IconButton(
             onClick = player::openQueue,
             modifier = actionSize,

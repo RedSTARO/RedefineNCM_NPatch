@@ -73,6 +73,7 @@ internal fun LandscapeNowPlayingLyrics(
                     Box(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                         LyricStateOverlay(
                             state = state,
+                            selection = player.selection,
                             hasMedia = mediaId != null,
                             onRetry = {
                                 if (mediaId != null && player.currentMedia.value?.id == mediaId) player.retry()

@@ -21,7 +21,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], qualifiers = "zh-rCN-w390dp-h844dp-port-mdpi")
 class SlimGatesTest {
     private val context = RuntimeEnvironment.getApplication()
-    private val store = SlimStore(context)
+    private val store = SlimStore(context, hardSlim = false)
     private val hooks = mutableMapOf<String, XposedInterface.Hooker>()
     private val gates = HookGates(store) { method, hook -> hooks[method.name] = hook }
 
@@ -53,7 +53,7 @@ class SlimGatesTest {
         assertTrue(hit(store))
         assertFalse(store.record("home.video", "首页", "视频", "视频推荐"))
         assertFalse(store.record("home.bad/id", "首页", "坏键", "x"))
-        val restarted = SlimStore(context)
+        val restarted = SlimStore(context, hardSlim = false)
         assertEquals(2, restarted.entries.value.size)
         assertFalse(restarted.entries.value.any { it.seen })
         assertTrue(hit(restarted))
@@ -61,7 +61,27 @@ class SlimGatesTest {
         assertTrue(entry.matches("直播 home-live"))
         assertFalse(entry.matches("视频"))
         restarted.reset()
-        assertFalse(hit(SlimStore(context)))
+        assertFalse(hit(SlimStore(context, hardSlim = false)))
+    }
+
+    @Test fun fixedRulesOverrideHistoryAndResetWithoutChangingNormalPreferences() {
+        fun SlimStore.hit(id: String) = record(id, "测试", "入口", "类型")
+        assertFalse(store.hit("home.mlog"))
+        val slim = SlimStore(context, hardSlim = true)
+        assertTrue(slim.entries.value.isEmpty())
+        for (id in listOf("promo.cold_request", "promo.warm_splash", "web.ad_preload", "search.start_ad",
+            "player.ad_bubble", "player.live_bubble", "home.mlog", "home.video", "home.live", "home.promotion",
+            "drawer.mlog", "drawer.live", "mine.banner", "mine.video_live", "mine.mlog")) {
+            assertTrue(id, slim.hit(id))
+            slim.setBlocked(id, false)
+            slim.reset()
+            assertTrue(id, slim.hit(id))
+        }
+        assertTrue(slim.entries.value.isEmpty())
+        assertFalse(slim.hit("home.circle"))
+        assertFalse(slim.hit("mine.follow"))
+        assertFalse(SlimStore(context, hardSlim = false).hit("home.mlog"))
+        assertEquals(BuildConfig.HARD_SLIM, SlimStore(context).hit("home.mlog"))
     }
 
     @Test fun skipsBeforeLoadNotAfterAndDoesNotReplayExceptions() {
@@ -95,6 +115,48 @@ class SlimGatesTest {
         assertSame(data, invoke("list") { data })
     }
 
+    @Test fun allChoicesAreIndependentPersistentAndResettableBeforeDiscovery() {
+        assertEquals((1..60).toList(), slimChoices.map { it.number })
+        for (choice in slimChoices) {
+            assertFalse(gates.off(choice.number))
+            store.setBlocked(choice.id, true)
+            assertEquals(setOf(choice.number), store.disabledChoices.value)
+            assertTrue(gates.off(choice.number))
+            assertTrue(SlimStore(context, false).off(choice.number))
+            store.setBlocked(choice.id, false)
+        }
+        store.setChoice(45, true)
+        assertTrue(gates.blocked("promo.cold_request", "广告", "开屏", "请求"))
+        assertFalse(gates.blocked("home.live", "首页", "直播", "LIVE"))
+        store.reset()
+        assertFalse(SlimStore(context, false).off(45))
+        assertFalse(gates.blocked("promo.cold_request", "广告", "开屏", "请求"))
+    }
+
+    @Test fun bottomChoicesAreFrozenUntilRestartAndDoNotRewriteTheEditorRule() {
+        val tabs = listOf(BottomTab("main", "首页"), BottomTab("search", "搜索"),
+            BottomTab("social", "笔记"), BottomTab("mine", "我的"))
+        fun visible(s: SlimStore) = s.bottomTabs.filter(tabs) { it as BottomTab }
+        store.setChoice(15, true)
+        assertSame(tabs, visible(store))
+        assertEquals(tabs.filterNot { it.id == "social" }, visible(SlimStore(context, false)))
+        store.setChoice(19, true)
+        assertEquals(tabs.filter { it.required }, visible(SlimStore(context, false)))
+        store.reset()
+        assertSame(tabs, visible(SlimStore(context, false)))
+    }
+
+    @Test fun afterRunsOnceAndPreservesOriginalResultAndFailure() {
+        var calls = 0
+        gates.after(Host::class.java.getMethod("enabled")) { _, _ -> calls++; error("adapter") }
+        assertEquals(true, invoke("enabled") { true })
+        val failure = IllegalArgumentException("original")
+        assertSame(failure, assertThrows(IllegalArgumentException::class.java) {
+            invoke("enabled") { throw failure }
+        })
+        assertEquals(1, calls)
+    }
+
     @Test fun settingsRowHasASingleSwitchAndUpdatesTheActualGate() {
         val owner = Robolectric.buildActivity(Activity::class.java).setup().windowFocusChanged(true)
         val activity = owner.get()
@@ -109,9 +171,12 @@ class SlimGatesTest {
             compose.layout(0, 0, 390, 844)
             val tree = (compose.getChildAt(0) as RootForTest).semanticsOwner.rootSemanticsNode
             fun nodes(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::nodes)
-            val row = nodes(tree).single { it.config.getOrNull(SemanticsProperties.ToggleableState) != null }
+            val row = nodes(tree).single { node ->
+                node.config.getOrNull(SemanticsProperties.ToggleableState) != null &&
+                    node.config.getOrNull(SemanticsProperties.Text)?.any { "心动" in it.text } == true
+            }
             assertTrue(row.config[SemanticsActions.OnClick].action!!.invoke())
-            assertTrue(store.record("home.live", "首页", "直播推荐", "模块：LIVE"))
+            assertTrue(gates.off(1))
         } finally { layer.close(); owner.pause().stop().destroy() }
     }
 }

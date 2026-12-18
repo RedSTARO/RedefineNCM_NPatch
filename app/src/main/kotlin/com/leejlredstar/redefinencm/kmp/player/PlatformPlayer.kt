@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import androidx.compose.runtime.*
 import com.redstar.redefinencm.PageAction
 import com.redstar.redefinencm.PageButtons
-import com.redstar.redefinencm.PlayMode
 import com.redstar.redefinencm.lyrics.LyricsState
 import com.redstar.redefinencm.playback.*
 
@@ -23,6 +22,7 @@ internal class PlatformPlayer(
     private val pageAction: (PageAction) -> Unit,
     private val dispatch: (Selection, Action, Long?) -> Unit,
 ) {
+    val selection = snapshot.selection
     val clock = snapshot.sample.clock
     val currentMedia: State<MediaInfo?> = mutableStateOf(snapshot.sample.media?.let { media ->
         MediaInfo(id = media.id.orEmpty(), title = media.title.orEmpty(), artist = media.artist.orEmpty(),
@@ -46,13 +46,14 @@ internal class PlatformPlayer(
     val canOpenQueue = controls?.allows(PageAction.QUEUE) == true
     val canComment = controls?.allows(PageAction.COMMENTS) == true
     val canChangeMode = controls?.allows(PageAction.MODE) == true
-    val shuffleEnabled = controls?.mode == PlayMode.SHUFFLE
-    val playModeLabel = controls?.mode?.label
+    val canOpenShuffleSettings = controls?.allows(PageAction.SHUFFLE_SETTINGS) == true
+    val playMode = controls?.mode
 
     fun favorite() { if (canFavorite) pageAction(PageAction.FAVORITE) }
     fun openQueue() { if (canOpenQueue) pageAction(PageAction.QUEUE) }
     fun openComments() { if (canComment) pageAction(PageAction.COMMENTS) }
     fun changeMode() { if (canChangeMode) pageAction(PageAction.MODE) }
+    fun openShuffleSettings() { if (canOpenShuffleSettings) pageAction(PageAction.SHUFFLE_SETTINGS) }
 
     fun togglePlayPause() = send(toggle)
     fun seekToPrevious() = send(Action.PREVIOUS)
@@ -89,7 +90,7 @@ internal fun rememberHostPlayer(
     return remember(snapshot, artwork, position, lyrics, motion, showLyrics, onSettings, onOriginal, onRetry,
         buttons, onPageAction) {
         PlatformPlayer(snapshot, artwork?.takeUnless { it.isRecycled }, position, lyrics, motion, showLyrics,
-            onSettings, onOriginal, onRetry, buttons, { action ->
+            onSettings, onOriginal, { if (snapshot.selection == latest.selection) onRetry() }, buttons, { action ->
                 if (snapshot.selection == latest.selection) onPageAction(action)
             }) { selection, action, target ->
             if (selection == latest.selection && latest.accepts(action, target)) submit(selection, action, target)

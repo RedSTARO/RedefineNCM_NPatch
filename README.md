@@ -11,6 +11,7 @@ Gradle 构建的是内嵌模块 `com.redstar.redefinencm`，没有桌面启动�
 ## 使用路径
 
 - **浏览页**：底部导航、播放条、独立的播放和队列按钮均由网易云绘制和处理，点击、长按、无障碍和标签选中状态不经模块。
+- **折叠屏与横屏**：主界面跟随系统旋转偏好。窗口宽度达到 600dp（横屏 520dp）时，首页把相邻的快捷推荐卡与三首歌曲推荐排成左右两栏，仍可分别横滑；「我的」把头像放到资料左侧，关注等统计移到右侧或昵称下方，快捷入口和歌单随之上移。两个页面均保持全宽。窄屏、空间不足或无法识别的卡片和资料模板沿用原排版。不更改系统旋转开关，不检测实体铰链位置。
 - **正在播放**：点原生播放条的封面或歌曲信息，仍由网易云打开播放 Activity。新版只替换这个 Activity 中的播放内容，不另开播放窗口；「本次使用原播放器」只还原当前页面。
 - **播放控制**：竖屏显示网易云当前唱片封面、曲名、艺人、波形进度与播放按钮。点封面或引号进入全屏歌词。宽横屏同屏显示播放控制和歌词。播放、暂停、切歌、进度松手及点行跳转调用宿主播放页业务函数；接口或歌曲无法核实时不发送指令。
 - **四个歌曲操作**：歌词控制岛从左到右为 **喜欢、播放队列、评论、播放模式**。竖屏播放页的爱心在曲名旁，其他三项在下方；横屏双栏的模式和爱心在播放控制两侧，队列和评论在右下。爱心跟随网易云的喜欢状态，只有随机播放时随机图标高亮。每次按下模式键只切换一次，下一种模式和提示由网易云决定。
@@ -19,11 +20,12 @@ Gradle 构建的是内嵌模块 `com.redstar.redefinencm`，没有桌面启动�
 
 ## 网易云精简（开发构建）
 
-从 **RedefineNCM 设置 → 网易云精简** 进入。首次使用先浏览目标页面；只列出实际进过适配入口的项目。开关开启表示允许加载（默认），关闭表示下次命中时停用该入口。已创建的页面需重新加载，启动类任务需重启应用；重新开启后再进入页面即可恢复。播放与歌词设置和精简设置分别重置。
+从 **RedefineNCM 设置 → 网易云精简** 进入。默认构建预置 [01–60 项开关](app/src/main/kotlin/com/redstar/redefinencm/SlimChoices.kt)，按首页、导航与社区、搜索、我的、业务与推广、音乐工具分组，可直接搜索编号。另有随使用出现的细项。开启表示允许加载（默认），关闭表示停用已适配入口。细项、底栏编辑和上级开关同时允许时入口才可用。已创建的页面需重新加载，导航和启动任务需重启应用。精简列表、底栏编辑、播放与歌词设置分别重置。可逆版不要使用 `-PhardSlim=true` 或 `--hard-slim`，已从安装包物理删除的功能无法靠设置恢复。
 
 - 可搜索名称、类型标识、匹配词，也可只看已停用项。“本次命中”表示本进程观察到调用，不代表已展示或请求成功；“历史命中”不保证当前版本仍支持。只在宿主本地保存功能标识、固定文案或预定义短词及选择，不记录用户输入、原始响应、歌曲名或网页 URL。
 - [发现页](app/src/main/kotlin/com/redstar/redefinencm/HomeSlim.kt) 在原生卡片解析及任务调度前过滤，优先匹配类型，未知类型只核对有限的栏目标题词。商业推广与网页预热按独立业务入口处理，不拦截公共网络接口。混合响应的下载、已调度的任务、其他进程和早于 Application.onCreate 的调用不受保证。精简不删除 APK 里的类，不阻止用于识别签名的类解析。
-- [侧栏和我的](app/src/main/kotlin/com/redstar/redefinencm/DrawerSlim.kt) 过滤展示列表或快捷入口模型，保留原始偏好及歌单；不同页面的同名功能分开设置，不停用整个后台服务。[播放和搜索](app/src/main/kotlin/com/redstar/redefinencm/GuideSlim.kt) 区分引导模板、评论引导请求、搜索广告及默认推荐词；不拦截真实评论按钮和 RN 热搜榜。[商业推广](app/src/main/kotlin/com/redstar/redefinencm/PromoSlim.kt) 分开控制冷启动请求、预取、返回前台广告、搜索推广与两种首页广告彩蛋。未核实独立入口的业务不会出现占位开关。
+- [侧栏和我的](app/src/main/kotlin/com/redstar/redefinencm/DrawerSlim.kt) 过滤展示列表或快捷入口模型，保留原始偏好及歌单；[我的 RN 页面](app/src/main/kotlin/com/redstar/redefinencm/MineChoices.kt) 在原布局上处理，38、39 仅匹配已确认的游客列表，避免误删同名用户歌单。[搜索](app/src/main/kotlin/com/redstar/redefinencm/SearchChoices.kt) 区分搜索框、热搜榜、历史与结果；23 关闭时不显示历史且不新增记录，不清空已有历史。[商业推广](app/src/main/kotlin/com/redstar/redefinencm/PromoSlim.kt) 分开控制冷启动请求、预取、返回前台广告、搜索推广与两种首页广告彩蛋。
+- [业务开关](app/src/main/kotlin/com/redstar/redefinencm/BusinessChoices.kt) 针对同包明确的页面跳转，不禁用共享 RN 容器、系统功能或整个 SDK。44 保留登录、验证、支付、隐私等必要网页；52、53 仅停用已识别的美颜与直播会话入口；55 不拦截厂商代发通知；60 不会禁用系统蓝牙。动态下发的其他入口可能不在规则内。
 - 官网 9.6.43 的 `NeteaseMusicWebView`、`LollipopFixedWebView` 直接继承系统 `android.webkit.WebView`，没有再打包一个可移除的网页内核。[网页预热](app/src/main/kotlin/com/redstar/redefinencm/SystemWebView.kt) 分别控制播放模式与广告落地页的预热入口，不替换网页业务桥或修改系统 WebView 设置。
 
 ### 底栏编辑
@@ -48,10 +50,10 @@ Gradle 构建的是内嵌模块 `com.redstar.redefinencm`，没有桌面启动�
 
 - [:app](app/src/main/kotlin/com/redstar/redefinencm/NcmModule.kt) 按宿主声明的主进程、网易云类与方法签名识别应用，按实际布局识别播放页、设置页，不再用固定安装包名、版本号或 Activity 名决定 UI 是否运行。未知页面不挂载。历史启动兼容代码及集成工具仍只面向已核实的目标，**不表示其他版本已兼容**。
 - [:playback](playback/src/main/kotlin/com/redstar/redefinencm/playback/PlaybackConnection.kt) 只连接归属明确、去重后唯一的宿主 `MediaController`。集成界面仅观察会话、选曲和元数据，不通过它发指令、取图或推算时间。[播放适配](app/src/main/kotlin/com/redstar/redefinencm/HostTransport.kt) 复核当前选曲、业务能力、原生进度条与跳转范围，失败不补发。
-- [封面与进度](app/src/main/kotlin/com/redstar/redefinencm/HostPresentation.kt) 核对宿主播放服务、歌曲和唱片封面键，只复制已加载的 Fresco 实图。进度条和 AMLL 共用网易云的原生定时器；订阅其回调，前台播放时补读其毫秒字段，失焦、暂停或离开后停止周期读取。封面未就绪使用占位图，时间不可用时不模拟推进。
+- [封面与进度](app/src/main/kotlin/com/redstar/redefinencm/HostPresentation.kt) 核对宿主播放服务、歌曲和唱片封面键，只复制已加载的 Fresco 实图。进度条和 AMLL 共用按歌曲订阅的网易云原生歌词时钟；回调不可用时补读原生播放进度，读不到新位置则降频。暂停时的补读有次数上限，失焦或离开播放界面即释放订阅。封面未就绪使用占位图，时间不可用时不模拟推进。
 - **会话未就绪**：从原生播放条进入后，若能严格识别歌曲页，先显示该页的曲名、艺人和时间。没有会话时只读；已连接但还没有媒体信息时，不发播放命令、不联网查词。队列和模式按宿主页面状态独立判断；喜欢、评论还要求网易云页面和状态库确认同一首歌，不按标题猜 ID。可选择原播放器；会话就绪后直接更新原页面。曾提供媒体信息的会话丢失时恢复原生界面。
-- [歌词仓库](app/src/main/kotlin/com/redstar/redefinencm/lyrics/LyricsRepository.kt) 优先解析内嵌歌词。只有可信歌曲 ID 才可联网。默认开启网易公开歌词接口和译文，关闭社区 TTML 与罗马音。开启社区源后，先向 GitHub 上的 [AMLL TTML 库](https://github.com/amll-dev/amll-ttml-db) 发送该 ID，再按设置回退。两个联网开关都关掉可只用会话内容。
-- 联网请求不携带宿主 Cookie、凭证或歌名，不跟随重定向，不写磁盘歌词缓存。限制单次响应大小，合并并发请求，仅缓存最近 6 份成功结果。不会按歌词字段中的文件路径读取文件。模块自身不声明 Android 权限；运行时使用宿主已有的网络能力。
+- [歌词仓库](app/src/main/kotlin/com/redstar/redefinencm/lyrics/LyricsRepository.kt) 优先解析内嵌歌词，再尝试复用原播放器已加载、与当前歌曲一致的时间轴；不会强行唤起原播放器的歌词加载器。只有可信歌曲 ID 才可联网。默认开启网易公开歌词接口和译文，关闭社区 TTML 与罗马音。社区源优先查 GitHub 上的 [AMLL TTML 库](https://github.com/amll-dev/amll-ttml-db)；也开启网易云源时，社区请求未命中、失败或等待超过 1.5 秒即按设置回退，不同时向两边发送。两个联网开关均关闭时，仅使用可用的本地歌词。
+- 联网请求不携带宿主 Cookie、凭证或歌名，不跟随重定向，不写磁盘歌词缓存。限制单次响应大小，合并并发请求，内存缓存最近 6 份成功结果；社区 404 短暂缓存 60 秒，其余失败可立即重试。不会按歌词字段中的文件路径读取文件。模块自身不声明 Android 权限；运行时使用宿主已有的网络能力。
 
 ## 构建和本机集成
 

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.app.Instrumentation
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.session.MediaSession
 import android.os.Build
 import android.os.Process
@@ -13,7 +14,7 @@ import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.libxposed.api.error.XposedFrameworkError
 
-// This pair bounds the legacy startup compatibility code only, not UI or session discovery.
+// These IDs and the build number bound startup compatibility, not UI or session discovery.
 internal const val HOST = "com.redstar.redefinencm.music"
 internal const val SUPPORTED_BUILD = 9_006_043L
 internal const val HOST_CODE = "com.netease.cloudmusic"
@@ -57,7 +58,14 @@ class NcmModule : XposedModule() {
                 android.view.ViewGroup::class.java.isAssignableFrom(loader.loadClass("$HOST_CODE.ui.PlayerContainerRelativeLayout")) &&
                     android.widget.TextView::class.java.isAssignableFrom(loader.loadClass("$HOST_CODE.ui.PlayerPageMarqueeTextView"))
             } != true) return
-        if (owner == HOST && process == HOST) optional("NIS compatibility") { hookNewApplication() }
+        if (process == owner && (owner == HOST || owner == HOST_CODE)) optional("NIS compatibility") {
+            if (owner == HOST || frameworkName == "NPatch") hookNewApplication(owner)
+        }
+        if (BuildConfig.HARD_SLIM) optional("Stripped activities") {
+            installHardWebLaunchGuard(owner) { method, interceptor ->
+                optional("Activity launch guard") { hook(method).intercept(interceptor) }
+            }
+        }
         optional("Application lifecycle") { install(owner) }
     }
 
@@ -73,7 +81,7 @@ class NcmModule : XposedModule() {
         }
     }
 
-    private fun hookNewApplication() {
+    private fun hookNewApplication(owner: String) {
         val candidates = Instrumentation::class.java.methods
             .filter { it.name == "newApplication" }
         // LoadedApk calls this overload on Android; keep the other overload as a fallback.
@@ -89,9 +97,16 @@ class NcmModule : XposedModule() {
                             else -> null
                         }
                         val context = chain.getArg(method.parameterCount - 1) as? Context
-                        if (loader != null && context?.packageName == HOST &&
-                            context.packageManager.getPackageInfo(HOST, 0).longVersionCode == SUPPORTED_BUILD) {
-                            hookHostSecurity(loader)
+                        if (loader != null && context?.packageName == owner) {
+                            val originalId = owner == HOST_CODE
+                            val flags = if (originalId) PackageManager.GET_META_DATA else 0
+                            val info = context.packageManager.getPackageInfo(owner, flags)
+                            // The same ID may belong to an unmodified installation. Only use its
+                            // startup compatibility path when the installed manifest is patched.
+                            if (info.longVersionCode == SUPPORTED_BUILD &&
+                                (!originalId || !info.applicationInfo?.metaData?.getString("npatch").isNullOrBlank())) {
+                                hookHostSecurity(loader)
+                            }
                         }
                     } catch (error: Throwable) {
                         Log.w(TAG, "NIS host lookup failed: ${error.javaClass.simpleName}")
@@ -237,7 +252,27 @@ class NcmModule : XposedModule() {
                     optional("Drawer features") { installDrawerSlim(loader, gates) }
                     optional("Player and search features") { installGuideSlim(loader, gates) }
                     optional("Promotions") { installPromoSlim(loader, gates) }
-                    optional("Web preloading") { installSystemWebView(loader, gates) }
+                    if (!store.hardSlim) {
+                        optional("Business routes") {
+                            installBusinessChoices(owner, store) { method, interceptor ->
+                                optional("Business launch guard") { hook(method).intercept(interceptor) }
+                            }
+                        }
+                        optional("Home choices") { installHomeChoices(loader, gates) }
+                        optional("Guest choices") { installGuestChoices(loader, gates) }
+                        optional("Mine RN batches") {
+                            val batch = loader.loadClass("com.facebook.react.uimanager.UIViewOperationQueue\$3")
+                            batch.getDeclaredField("val\$batchedOperations")
+                            gates.after(batch.getDeclaredMethod("run")) { _, _ -> store.minePage?.get()?.onBatch() }
+                        }
+                        optional("Search choices") { installSearchChoices(loader, gates) }
+                        optional("Engine choices") { installEngineChoices(loader, gates) }
+                        optional("Marketing choices") { installMarketingChoices(loader, gates) }
+                    }
+                    optional("Web preloading") {
+                        if (BuildConfig.HARD_SLIM) installHardWebPreloads(loader, gates)
+                        else installSystemWebView(loader, gates)
+                    }
                 }
             }
             // Never swallow the host's own failure or invoke the original method twice.
@@ -247,6 +282,23 @@ class NcmModule : XposedModule() {
                     val resources = app.packageManager.getResourcesForApplication(moduleApplicationInfo)
                     check(resources.getResourcePackageName(R.string.module_description) == BuildConfig.APPLICATION_ID)
                     val runtime = HostRuntime(app, resources, local, slimStore)
+                    optional("Player artwork") {
+                        // The native disc receives its final image asynchronously. Its isolated
+                        // drawable invalidation need not cause a layout or a metadata callback.
+                        val callback = app.classLoader.loadClass("$HOST_CODE.activity.PlayerActivity\$i0")
+                        val ownerField = callback.getDeclaredField("g").apply { isAccessible = true }
+                        val delivered = callback.declaredMethods.single {
+                            it.name == "onSafeFinalBitmapSet" && it.parameterTypes.firstOrNull() == android.graphics.Bitmap::class.java
+                        }
+                        hook(delivered).intercept { call ->
+                            val result = call.proceed()
+                            optional("Player artwork delivery") {
+                                val ownerActivity = ownerField.get(call.thisObject) as? Activity
+                                ownerActivity?.window?.decorView?.post { runtime.artworkReady(ownerActivity) }
+                            }
+                            result
+                        }
+                    }
                     app.registerActivityLifecycleCallbacks(runtime)
                     // The bootstrap Application can be replaced before the first Activity. The
                     // callbacks we just registered then belong to an Application with no windows.

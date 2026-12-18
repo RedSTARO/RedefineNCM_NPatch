@@ -60,6 +60,8 @@ import com.leejlredstar.redefinencm.kmp.ui.theme.RedefineNCMTheme
 import com.redstar.redefinencm.Options
 import com.redstar.redefinencm.BottomTabs
 import com.redstar.redefinencm.SlimStore
+import com.redstar.redefinencm.slimChoices
+import com.redstar.redefinencm.parentChoice
 
 @Composable
 internal fun ModuleTheme(content: @Composable () -> Unit) {
@@ -145,13 +147,13 @@ internal fun ModuleSettings(
                     onChange(options.copy(netease = it))
                 }
                 ui.Option("优先使用社区 TTML", options.ttml,
-                    "向 GitHub 上的 AMLL 歌词库发送歌曲 ID，未命中时按设置尝试网易云歌词", enabled) {
+                    "本地无歌词时查 GitHub AMLL 歌词库，等待过久或未命中时按设置尝试网易云歌词", enabled) {
                     onChange(options.copy(ttml = it))
                 }
                 ui.Option("译文", options.translations, enabled = enabled) { onChange(options.copy(translations = it)) }
                 ui.Option("罗马音", options.roman, enabled = enabled) { onChange(options.copy(roman = it)) }
             }
-            BasicText("优先读取内嵌歌词。联网查词不携带账号或登录凭证。长按桌面应用图标，选择「模块设置」即可进入此页。",
+            BasicText("优先使用内嵌或原播放器已加载的歌词。联网查词不携带账号或登录凭证。长按桌面应用图标，选择「模块设置」即可进入此页。",
                 Modifier.padding(horizontal = ui.inset), style = ui.detail)
             if (openOriginal != null) ui.Action("本次使用原播放器", openOriginal)
             ui.Action("恢复播放与歌词默认设置") { onChange(Options()) }
@@ -178,7 +180,12 @@ private fun SettingsHeader(title: TextStyle, onBack: () -> Unit, name: String) {
 
 @Composable
 private fun SettingsLayout.SlimList(store: SlimStore, openTabs: () -> Unit) {
-    val entries by store.entries.collectAsState()
+    val observed by store.entries.collectAsState()
+    val disabled by store.disabledChoices.collectAsState()
+    val entries = remember(observed, disabled) {
+        val fixed = if (store.hardSlim) emptyList() else slimChoices.map { it.row(it.number in disabled) }
+        fixed + observed.map { it.copy(group = "细项 · ${it.group}") }
+    }
     var query by remember { mutableStateOf("") }
     var disabledOnly by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
@@ -206,7 +213,9 @@ private fun SettingsLayout.SlimList(store: SlimStore, openTabs: () -> Unit) {
             }
         }
         item("intro") {
-            BasicText("开启允许加载，关闭后从下次命中起拦截。卡片和列表仍可能随整页下载。已打开的页面请重新进入；启动任务需重启应用。",
+            if (store.hardSlim) BasicText("本版本固定移除已适配的广告、短视频及直播推荐入口，重置不会恢复这些项目。",
+                Modifier.padding(vertical = 6.dp), style = caption)
+            BasicText("开启允许加载，关闭拦截对应入口。整页数据仍可能下载。已打开的页面请重新进入；导航和启动任务需重启。细项和底栏编辑可进一步限制已开启的功能。",
                 Modifier.padding(vertical = 6.dp), style = caption)
         }
         if (entries.isEmpty()) {
@@ -232,7 +241,7 @@ private fun SettingsLayout.SlimList(store: SlimStore, openTabs: () -> Unit) {
             }
             item("filter") {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    BasicText("已识别 ${entries.size} · 已停用 ${entries.count { it.blocked }}", Modifier.weight(1f), style = caption)
+                    BasicText("共 ${entries.size} 项 · 已停用 ${entries.count { it.blocked }}", Modifier.weight(1f), style = caption)
                     Box(Modifier.clickable(role = Role.Button) { disabledOnly = !disabledOnly }.heightIn(min = row),
                         contentAlignment = Alignment.Center) {
                         BasicText(if (disabledOnly) "显示全部" else "只看已停用", style = label)
@@ -247,7 +256,13 @@ private fun SettingsLayout.SlimList(store: SlimStore, openTabs: () -> Unit) {
                 items(rows, key = { "rule:${it.id}" }) { entry ->
                     Box(ui.group()) {
                         val status = if (entry.seen) "本次命中" else "历史命中"
-                        ui.Option(entry.title, !entry.blocked, "$status · ${entry.stage}\n${entry.evidence}\n${entry.id}",
+                        val parent = parentChoice(entry.id)
+                        val summary = when {
+                            entry.id.startsWith("choice.") -> entry.evidence.ifEmpty { "重新进入页面后生效" }
+                            parent in disabled -> "受第 $parent 项限制，开启该项后生效"
+                            else -> "$status · ${entry.stage}\n${entry.evidence}\n${entry.id}"
+                        }
+                        ui.Option(entry.title, !entry.blocked, summary,
                             summaryStyle = caption) { allow -> store.setBlocked(entry.id, !allow) }
                     }
                 }
@@ -326,7 +341,7 @@ private fun SettingsLayout.TabList(store: BottomTabs) {
             BasicText("尚未识别原生底栏。请先打开首页，再返回这里。如果仍为空，当前底栏结构可能尚未适配。",
                 ui.group().padding(inset), style = label)
         }
-        if (allow || model.rule.selected.isNotEmpty()) ui.Action("恢复原生底栏") { store.reset() }
+        if (allow || model.rule.selected.isNotEmpty()) ui.Action(if (store.hardSlim) "恢复精简版默认底栏" else "恢复原生底栏") { store.reset() }
     }
 }
 

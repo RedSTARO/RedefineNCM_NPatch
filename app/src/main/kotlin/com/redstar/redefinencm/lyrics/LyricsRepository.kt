@@ -5,6 +5,7 @@
  */
 package com.redstar.redefinencm.lyrics
 
+import com.redstar.redefinencm.HostLyricPayload
 import com.redstar.redefinencm.amll.AmllLyricDocument
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -28,10 +29,13 @@ sealed interface LyricsState {
 
 /** One instance per player. Neither the cache nor the shared work holds a caller's scope or UI. */
 internal class LyricsRepository(
+    private val ttmlFallbackWaitMs: Long = 1_500L,
+    private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val fetch: suspend (LyricEndpoint, Long) -> String? = LyricHttp::get,
 ) {
     private sealed interface Input {
         data class Embedded(val text: String) : Input
+        data class Host(val id: Long, val payload: HostLyricPayload) : Input
         data class Ttml(val id: Long) : Input
         data class NetEase(val id: Long) : Input
     }
@@ -40,9 +44,42 @@ internal class LyricsRepository(
         var waiters = 0
     }
 
+    private data class Display(val translated: Boolean, val roman: Boolean)
+
+    private class Cached(val source: LyricsState) {
+        // Keep at most one derived variant so changing display options cannot grow the cache.
+        var variant: Pair<Display, LyricsState.Timed>? = null
+
+        fun formatted(display: Display): LyricsState? = when {
+            source is LyricsState.Plain || display.translated && display.roman -> source
+            else -> variant?.takeIf { it.first == display }?.second
+        }
+    }
+
     private val workers = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val flights = mutableMapOf<Input, Flight>()
-    private val cache = LinkedHashMap<Input, LyricsState>(8, 0.75f, true)
+    private val cache = LinkedHashMap<Input, Cached>(8, 0.75f, true)
+    // A TTML 404 is common and definitive for a short time. Keep it apart from successful
+    // lyrics, and never cache timeouts, malformed responses or other retryable errors here.
+    private val ttmlMisses = LinkedHashMap<Input.Ttml, Long>(16, 0.75f, true)
+
+    /** Read an already formatted hit without dispatching work. Never skip an untried source. */
+    fun cached(
+        songId: Long?,
+        embedded: String?,
+        allowNetease: Boolean,
+        allowTtml: Boolean,
+        translated: Boolean,
+        roman: Boolean,
+        host: HostLyricPayload? = null,
+    ): LyricsState? = synchronized(flights) {
+        val display = Display(translated, roman)
+        for (input in inputs(songId, embedded, allowNetease, allowTtml, host)) {
+            cache[input]?.let { return it.formatted(display) }
+            if (input !is Input.Ttml || !hasTtmlMiss(input)) return null
+        }
+        null
+    }
 
     /** [songId] must be a confirmed NetEase ID; no title or other matching hints are accepted. */
     suspend fun load(
@@ -52,24 +89,20 @@ internal class LyricsRepository(
         allowTtml: Boolean,
         translated: Boolean,
         roman: Boolean,
+        host: HostLyricPayload? = null,
     ): LyricsState {
         currentCoroutineContext().ensureActive()
         var failed = embedded != null && embedded.length > MAX_LYRIC_BYTES
-        // Filter *before* touching either map. A cached fallback is not a TTML hit, and a change
-        // to display options can reuse the same underlying song without another disclosure.
-        val inputs = buildList {
-            if (!failed && !embedded.isNullOrEmpty()) add(Input.Embedded(embedded))
-            if (songId != null && songId > 0) {
-                if (allowTtml) add(Input.Ttml(songId))
-                if (allowNetease) add(Input.NetEase(songId))
-            }
-        }
-        for (input in inputs) {
+        val display = Display(translated, roman)
+        for (input in inputs(songId, embedded, allowNetease, allowTtml, host)) {
             currentCoroutineContext().ensureActive()
-            when (val state = shared(input)) {
-                is LyricsState.Timed -> return withContext(Dispatchers.Default) {
-                    state.forDisplay(translated, roman)
-                }
+            val state = if (input is Input.Ttml && allowNetease) {
+                // Respect source priority, but don't add the full community timeout to every
+                // slow fallback. No parallel disclosure; TTML-only keeps its normal deadline.
+                withTimeoutOrNull(ttmlFallbackWaitMs) { shared(input) } ?: LyricsState.Failed
+            } else shared(input)
+            when (state) {
+                is LyricsState.Timed -> return format(input, state, display)
                 is LyricsState.Plain -> return state
                 LyricsState.Failed -> failed = true
                 else -> Unit
@@ -78,9 +111,38 @@ internal class LyricsRepository(
         return if (failed) LyricsState.Failed else LyricsState.Missing
     }
 
+    // Filter *before* touching the cache. A hit cannot enable another source or bypass priority.
+    private fun inputs(songId: Long?, embedded: String?, allowNetease: Boolean, allowTtml: Boolean,
+        host: HostLyricPayload?) = buildList {
+        if (!embedded.isNullOrEmpty() && embedded.length <= MAX_LYRIC_BYTES) add(Input.Embedded(embedded))
+        if (songId != null && songId > 0) {
+            if (host != null) add(Input.Host(songId, host))
+            if (allowTtml) add(Input.Ttml(songId))
+            if (allowNetease) add(Input.NetEase(songId))
+        }
+    }
+
+    private suspend fun format(input: Input, value: LyricsState.Timed, display: Display): LyricsState {
+        synchronized(flights) { cache[input]?.takeIf { it.source === value }?.formatted(display) }?.let { return it }
+        val result = withContext(Dispatchers.Default) { value.forDisplay(display.translated, display.roman) }
+        synchronized(flights) {
+            cache[input]?.takeIf { it.source === value }?.variant = display to result
+        }
+        return result
+    }
+
+    // Call under the same lock as reads/writes to both LRU maps.
+    private fun hasTtmlMiss(input: Input.Ttml): Boolean {
+        val expires = ttmlMisses[input] ?: return false
+        if (elapsedMs() < expires) return true
+        ttmlMisses.remove(input)
+        return false
+    }
+
     private suspend fun shared(input: Input): LyricsState {
         val flight = synchronized(flights) {
-            cache[input]?.let { return it }
+            cache[input]?.let { return it.source }
+            if (input is Input.Ttml && hasTtmlMiss(input)) return LyricsState.Missing
             flights.getOrPut(input) {
                 Flight(workers.async(start = CoroutineStart.LAZY) { resolve(input) })
             }.also { it.waiters++ }
@@ -94,8 +156,11 @@ internal class LyricsRepository(
                 if (flights[input] === flight) {
                     flights.remove(input)
                     if (result is LyricsState.Timed || result is LyricsState.Plain) {
-                        cache[input] = result
+                        cache[input] = Cached(result)
                         if (cache.size > 6) cache.remove(cache.keys.first())
+                    } else if (input is Input.Ttml && result == LyricsState.Missing) {
+                        ttmlMisses[input] = elapsedMs() + 60_000L
+                        if (ttmlMisses.size > 24) ttmlMisses.remove(ttmlMisses.keys.first())
                     }
                 }
             }
@@ -113,6 +178,10 @@ internal class LyricsRepository(
     private suspend fun resolve(input: Input): LyricsState = try {
         when (input) {
             is Input.Embedded -> LyricDecoder.embedded(input.text)
+            is Input.Host -> LyricDecoder.host(input.payload).let {
+                // Only an actual timeline beats an explicitly enabled network source.
+                if (it is LyricsState.Timed) it else LyricsState.Missing
+            }
             is Input.Ttml -> withTimeoutOrNull(3_000L) {
                 val body = fetch(LyricEndpoint.TTML, input.id) ?: return@withTimeoutOrNull LyricsState.Missing
                 currentCoroutineContext().ensureActive()
@@ -141,7 +210,7 @@ internal class LyricsRepository(
 }
 
 private fun LyricsState.Timed.forDisplay(translated: Boolean, roman: Boolean): LyricsState.Timed {
-    if (translated && roman) return this
+    if ((translated || !document.hasTranslatedLyrics) && (roman || !document.hasRomanLyrics)) return this
     val lines = document.lines.map { line ->
         line.copy(
             translatedText = line.translatedText.takeIf { translated },

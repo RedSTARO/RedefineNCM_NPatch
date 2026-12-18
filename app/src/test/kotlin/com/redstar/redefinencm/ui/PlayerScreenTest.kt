@@ -118,7 +118,7 @@ class PlayerScreenTest {
         compose.onNodeWithText("Night Crossing").assertIsDisplayed()
         compose.onNodeWithContentDescription("Night Crossing 的封面").assertIsDisplayed()
         compose.onNodeWithContentDescription("播放").assertDoesNotExist()
-        for (label in listOf("喜欢", "随机播放", "播放队列", "评论")) {
+        for (label in listOf("喜欢", "播放模式", "播放队列", "评论")) {
             compose.onNodeWithContentDescription(label).assertIsNotEnabled()
         }
         screenshot("player-portrait")

@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Looper
+import android.os.SystemClock
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.ViewFlipper
@@ -51,6 +52,24 @@ class HostPresentationTest {
         fun w() = timer
     }
 
+    class LyricClock {
+        @Suppress("ClassName") // The native listener is j$a.
+        interface a {
+            fun onLrcTimerUpdate(position: Int, id: Long)
+            fun onLrcTimerUpdate(position: Int, id: Long, sampledAt: Long)
+        }
+
+        val listeners = linkedMapOf<a, Long>()
+        fun d() = 1.25f
+        fun b(id: Long, listener: a) { listeners[listener] = id }
+        fun h(listener: a) { listeners.remove(listener) }
+
+        companion object {
+            val clock = LyricClock()
+            @JvmStatic fun c() = clock
+        }
+    }
+
     class Hierarchy(var actualImageDrawable: Drawable? = null)
     class Disc(activity: Activity) : ImageView(activity) { val hierarchy = Hierarchy() }
     class Player : Activity() {
@@ -69,8 +88,9 @@ class HostPresentationTest {
         Client.timer = Timer()
         Client.currentTime = 32_107
         Client.isPlaying = true
+        LyricClock.clock.listeners.clear()
         player = Robolectric.buildActivity(Player::class.java).setup().get()
-        reader = HostPresentation(player, Service::class.java, Client::class.java)
+        reader = HostPresentation(player, Service::class.java, Client::class.java, LyricClock::class.java)
     }
 
     @Test fun readsExactHostMillisecondsWithoutProjectingTimeOrTouchingArtworkOnTicks() {
@@ -138,5 +158,47 @@ class HostPresentationTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(listOf(52L to 10_513L), events)
         assertSame(other, timer.listeners.single())
+    }
+
+    @Test fun retainsNativeUptimeAndRateForPresentationNotCallbackDeliveryTime() {
+        val events = mutableListOf<Triple<Long, Long, Float>>()
+        val connection = checkNotNull(reader.observeLyricClock(52L) { ms, at, speed ->
+            events += Triple(ms, at, speed)
+        })
+        val callback = LyricClock.clock.listeners.keys.single()
+        val sampledAt = SystemClock.uptimeMillis()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(85))
+        callback.onLrcTimerUpdate(5_000, 52L, sampledAt)
+        connection.close()
+        callback.onLrcTimerUpdate(6_000, 52L, sampledAt + 80)
+        assertEquals(listOf(Triple(5_000L, sampledAt, 1.25f)), events)
+    }
+
+    @Test fun nativeLyricTicksAdvanceWithNoUiClockAndRejectStaleSamples() {
+        Client.song = null // The service can supply lyric time while the UI timer is not bound.
+        val events = mutableListOf<Long>()
+        val first = checkNotNull(reader.observeLyricPosition(52L, events::add))
+        val callback = LyricClock.clock.listeners.keys.single()
+        val sampledAt = SystemClock.uptimeMillis()
+        assertEquals(52L, LyricClock.clock.listeners[callback])
+        assertNull(reader.positionMs(52L))
+        callback.onLrcTimerUpdate(4_500, 52L, sampledAt - 1)
+        callback.onLrcTimerUpdate(4_750, 53L, sampledAt)
+        callback.onLrcTimerUpdate(-10, 52L, sampledAt)
+        callback.onLrcTimerUpdate(5_000, 52L, sampledAt)
+        callback.onLrcTimerUpdate(7_003, 52L, sampledAt + 2)
+        callback.onLrcTimerUpdate(6_001, 52L, sampledAt + 1)
+        Service.song = Song(53)
+        callback.onLrcTimerUpdate(8_600, 52L, sampledAt + 3)
+        val next = checkNotNull(reader.observeLyricPosition(53L, events::add))
+        val nextCallback = LyricClock.clock.listeners.keys.last()
+        first.close()
+        first.close()
+        assertSame(nextCallback, LyricClock.clock.listeners.keys.single())
+        Service.song = Song(52) // A → B → A must not revive the earlier subscription.
+        callback.onLrcTimerUpdate(9_000, 52L, sampledAt + 4)
+        next.close()
+        assertTrue(LyricClock.clock.listeners.isEmpty())
+        assertEquals(listOf(5_000L, 7_003L), events)
     }
 }

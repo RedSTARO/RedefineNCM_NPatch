@@ -49,12 +49,16 @@ internal fun PlayerScreen(
     val expanded = fullLyrics && showLyrics
     FollowArtworkTheme(player.artwork, snapshot.sample.media != null)
     Box(modifier.fillMaxSize().semantics { paneTitle = if (expanded) strings.lyrics else strings.nowPlaying }) {
-        key(snapshot.selection) {
-            CompositionLocalProvider(LocalReducedMotion provides !animate) {
-                PlaybackPresentationTheme {
-                    if (expanded) {
+        CompositionLocalProvider(LocalReducedMotion provides !animate) {
+            PlaybackPresentationTheme {
+                if (expanded) {
+                    // Keep the lyrics scene open, including the island's expanded/collapsed
+                    // choice. Only the lyric content and its track-bound gestures are replaced.
+                    key(snapshot.selection.session) {
                         NativeAmllScreen(onBack = { onFullLyrics(false) }, player = player)
-                    } else {
+                    }
+                } else {
+                    key(snapshot.selection) {
                         NowPlayingScreen(onBack = onClose, onOpenLyrics = { onFullLyrics(true) }, player = player)
                     }
                 }

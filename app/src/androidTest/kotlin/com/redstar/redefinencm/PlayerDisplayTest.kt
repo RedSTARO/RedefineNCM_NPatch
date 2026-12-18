@@ -106,12 +106,12 @@ class PlayerDisplayTest {
         if (slim != null) { slim.reset(); assertEquals(2, cards(slim)) }
         val selection = Selection(1, 1, "test")
         val sample = Sample(Media("test", "Night Crossing", "Northbound", 60_000), 1,
-            ClockAnchor(4_500, SystemClock.elapsedRealtime(), 1f, Transport.PAUSED), Action.entries.toSet())
+            ClockAnchor(6_000, SystemClock.elapsedRealtime(), 1f, Transport.PAUSED), Action.entries.toSet())
         val track = TrackSnapshot(selection, sample)
         val displayed = mutableStateOf(track)
         val buttons = mutableStateOf(PageButtons(selection, false, PlayMode.LIST_LOOP, true, true, true, true))
         val taps = LinkedBlockingQueue<PageAction>()
-        val position = mutableStateOf<Long?>(4_500)
+        val position = mutableStateOf<Long?>(6_000)
         val lyrics = runBlocking {
             LyricsRepository { _, _ -> error("No network") }.load(null,
                 "[00:01.00]渡口的灯亮了\n[00:04.00]风从水面吹来\n[00:07.00]船向北方开\n[00:10.00]月亮落在身后",
@@ -160,10 +160,15 @@ class PlayerDisplayTest {
                     panel.show()
                 }
                 val boxes = mutableMapOf<String, MutableList<Rect>>()
+                val activeLyrics = mutableMapOf<String, Rect>()
                 fun visit(node: SemanticsNode) {
                     node.config.getOrNull(SemanticsProperties.ContentDescription)?.forEach {
                         val label = it.removeSuffix("（已静音）")
-                        if (!node.boundsInRoot.isEmpty) boxes.getOrPut(label) { mutableListOf() }.add(node.boundsInRoot)
+                        val bounds = node.boundsInRoot
+                        if (!bounds.isEmpty) {
+                            boxes.getOrPut(label) { mutableListOf() }.add(bounds)
+                            if (node.config.getOrNull(SemanticsProperties.Selected) == true) activeLyrics[label] = bounds
+                        }
                     }
                     node.config.getOrNull(SemanticsProperties.Text)?.forEach {
                         if (slimTest && !node.boundsInRoot.isEmpty) {
@@ -175,14 +180,16 @@ class PlayerDisplayTest {
                     }
                     node.children.forEach(::visit)
                 }
+                fun snapshot() = instrumentation.runOnMainSync {
+                    boxes.clear()
+                    activeLyrics.clear()
+                    val root = view.getChildAt(0) as? RootForTest
+                    root?.semanticsOwner?.unmergedRootSemanticsNode?.let(::visit)
+                }
                 fun await(vararg labels: String) {
                     val deadline = SystemClock.uptimeMillis() + 5_000
                     while (SystemClock.uptimeMillis() < deadline) {
-                        instrumentation.runOnMainSync {
-                            boxes.clear()
-                            val root = view.getChildAt(0) as? RootForTest
-                            root?.semanticsOwner?.unmergedRootSemanticsNode?.let(::visit)
-                        }
+                        snapshot()
                         if (labels.all { it in boxes }) return
                         SystemClock.sleep(50)
                     }
@@ -191,10 +198,35 @@ class PlayerDisplayTest {
                 fun single(label: String) = checkNotNull(boxes[label]?.singleOrNull()) {
                     "Expected a single $label in ${view.width}x${view.height}: $boxes"
                 }
-                fun tap(label: String) {
+                fun awaitActiveLine(line: String): Rect {
+                    val deadline = SystemClock.uptimeMillis() + 5_000
+                    while (SystemClock.uptimeMillis() < deadline) {
+                        snapshot()
+                        activeLyrics[line]?.let { return it }
+                        SystemClock.sleep(50)
+                    }
+                    throw AssertionError("Expected active line $line in ${width}x$height: $activeLyrics")
+                }
+                fun checkLiveLyrics() {
+                    val originalCenter = awaitActiveLine("风从水面吹来").center.y
+                    val thirdBefore = single("船向北方开").center.y
+                    // Cross the boundary on an ordinary forward tick, not a synthetic seek.
+                    instrumentation.runOnMainSync { position.value = 7_150L }
+                    val thirdAfter = awaitActiveLine("船向北方开").center.y
+                    assertTrue("Playback progress must scroll the next line into place", thirdAfter < thirdBefore)
+                    assertEquals(originalCenter, thirdAfter, 2f)
+                    instrumentation.runOnMainSync { position.value = 6_050L }
+                    assertEquals(originalCenter, awaitActiveLine("风从水面吹来").center.y, 2f)
+                    assertTrue(events.isEmpty()) // A host time update never dispatches transport.
+                }
+                fun tap(label: String, longPress: Boolean = false) {
                     val point = single(label).center
                     val down = SystemClock.uptimeMillis()
                     for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                        if (longPress && action == MotionEvent.ACTION_UP) {
+                            // Wait for the long-press handler before releasing the physical gesture.
+                            assertEquals(PageAction.SHUFFLE_SETTINGS, taps.poll(5, TimeUnit.SECONDS))
+                        }
                         instrumentation.runOnMainSync {
                             val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, point.x, point.y, 0)
                             try { view.dispatchTouchEvent(event) } finally { event.recycle() }
@@ -223,9 +255,15 @@ class PlayerDisplayTest {
                     }
                     assertTrue(taps.isEmpty() && events.isEmpty())
                     instrumentation.runOnMainSync {
-                        buttons.value = buttons.value.copy(favorite = true, mode = PlayMode.SHUFFLE)
+                        buttons.value = buttons.value.copy(favorite = true, mode = PlayMode.SHUFFLE,
+                            canOpenShuffleSettings = true)
                     }
                     await("已喜欢", "随机播放")
+                    tap("随机播放", longPress = true)
+                    assertTrue("release must not cycle mode", taps.isEmpty())
+                    tap("随机播放")
+                    assertEquals(PageAction.MODE, taps.poll(3, TimeUnit.SECONDS))
+                    assertTrue(taps.isEmpty() && events.isEmpty())
                 }
                 if (slim != null) {
                     await("网易云精简", "新版播放页")
@@ -264,10 +302,13 @@ class PlayerDisplayTest {
                     assertEquals(Triple(selection, Action.PLAY, null), events.poll(3, TimeUnit.SECONDS))
                     tap("歌词")
                     await("正在播放歌词", "收起歌词", "收起播放控制", "风从水面吹来")
+                    checkLiveLyrics()
                     checkActions(island = true)
                     capture("lyrics")
                     tap("收起歌词")
                     await("收起播放页", "设置", "已喜欢", "随机播放")
+                    tap("随机播放", longPress = true)
+                    assertTrue(taps.isEmpty() && events.isEmpty())
                     tap("设置")
                     assertTrue(settings.poll(3, TimeUnit.SECONDS) == true)
                 } else {
@@ -276,6 +317,7 @@ class PlayerDisplayTest {
                     assertTrue(single("播放").right <= pane.left)
                     assertTrue(single("播放进度").right <= pane.left)
                     assertTrue(pane.contains(single("船向北方开").center))
+                    checkLiveLyrics()
                     checkActions(island = false)
                     capture("wide")
                     tap("船向北方开")

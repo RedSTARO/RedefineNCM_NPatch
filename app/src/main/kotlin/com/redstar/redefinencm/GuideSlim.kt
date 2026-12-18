@@ -80,8 +80,8 @@ internal fun installGuideSlim(loader: ClassLoader, gates: SlimGates) {
         val bind = loader.loadClass(SEARCH_AD + "Manger").getDeclaredMethod("setExtraParams",
             loader.loadClass(SEARCH_AD), string)
         if (bind.returnType == Void.TYPE) gates.before(bind) { _, args ->
-            args.getOrNull(1) is String && gates.blocked("search.start_ad", "搜索页", "搜索起始页广告",
-                "RNSearchAdViewManger.setExtraParams")
+            args.getOrNull(1) is String && (gates.off(20) || gates.blocked("search.start_ad", "搜索页", "搜索起始页广告",
+                "RNSearchAdViewManger.setExtraParams"))
         }
     }
     optionalGuide {
@@ -93,7 +93,7 @@ internal fun installGuideSlim(loader: ClassLoader, gates: SlimGates) {
         val refresh = bar.getDeclaredMethod("checkIfRefresh", meta)
         if (cache.returnType != Void.TYPE || refresh.returnType != Void.TYPE) return@optionalGuide
         for (method in listOf(cache, refresh)) gates.before(method) { _, _ ->
-            gates.blocked("search.bar_keyword", "搜索页", "搜索栏默认热词", "SearchBar · 缓存与热词刷新")
+            gates.off(21) || gates.blocked("search.bar_keyword", "搜索页", "搜索栏默认热词", "SearchBar · 缓存与热词刷新")
         }
     }
     optionalGuide {
@@ -104,7 +104,7 @@ internal fun installGuideSlim(loader: ClassLoader, gates: SlimGates) {
             string, string)
         if (!Modifier.isStatic(request.modifiers) || request.returnType != array) return@optionalGuide
         gates.override(request) { _, _ ->
-            if (!gates.blocked("search.keyword_list", "搜索页", "搜索框轮播推荐词请求",
+            if (!gates.off(21) && !gates.blocked("search.keyword_list", "搜索页", "搜索框轮播推荐词请求",
                     "vm1.b.c · search/default/keyword/list")) null
             else ctor.newInstance().also { keywords.invoke(it, ArrayList<Any>()) }
         }

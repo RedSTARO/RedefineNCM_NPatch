@@ -11,7 +11,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class BottomTabsTest {
     private val context = RuntimeEnvironment.getApplication()
-    private val tabs = BottomTabs(context)
+    private val tabs = BottomTabs(context, hardSlim = false)
     private val source = listOf(BottomTab("1", "推荐"), BottomTab("2", "直播"), BottomTab("3", "我的"))
     private fun BottomTabs.applyTo(rows: List<*> = source) = filter(rows) { it as? BottomTab }
 
@@ -20,7 +20,7 @@ class BottomTabsTest {
         tabs.select("2", true)
         assertTrue(tabs.editor.value.pending)
         assertSame(source, tabs.applyTo())
-        val next = BottomTabs(context)
+        val next = BottomTabs(context, hardSlim = false)
         assertFalse(next.editor.value.detected)
         val result = next.applyTo(source.reversed() + BottomTab("4", "播客"))
         assertEquals(listOf("3", "1", "4"), result.map { (it as BottomTab).id })
@@ -35,7 +35,7 @@ class BottomTabsTest {
         tabs.mode(true)
         assertEquals(setOf("1", "3"), tabs.editor.value.rule.selected)
         assertEquals(before, tabs.editor.value.preview)
-        assertEquals(before, BottomTabs(context).applyTo(source + BottomTab("4", "其他")))
+        assertEquals(before, BottomTabs(context, hardSlim = false).applyTo(source + BottomTab("4", "其他")))
         tabs.mode(false)
         assertEquals(setOf("2"), tabs.editor.value.rule.selected)
         assertEquals(before, tabs.editor.value.preview)
@@ -48,12 +48,12 @@ class BottomTabsTest {
         tabs.mode(true)
         tabs.select("3", false)
         assertEquals(setOf("3"), tabs.editor.value.rule.selected)
-        val next = BottomTabs(context)
+        val next = BottomTabs(context, hardSlim = false)
         val changed = source.take(2)
         assertSame(changed, next.applyTo(changed))
         assertTrue(next.editor.value.fallback)
         next.reset()
-        assertSame(source, BottomTabs(context).applyTo())
+        assertSame(source, BottomTabs(context, hardSlim = false).applyTo())
     }
 
     @Test fun hostRequiredPagesSurviveBothModesAndNeverMove() {
@@ -62,20 +62,20 @@ class BottomTabsTest {
         original.forEach { tabs.select(it.id, true) }
         assertEquals(setOf("look"), tabs.editor.value.rule.selected)
         val required = listOf(original.first(), original.last())
-        assertEquals(required, BottomTabs(context).applyTo(original))
+        assertEquals(required, BottomTabs(context, hardSlim = false).applyTo(original))
         tabs.mode(true)
         tabs.select("mine", false)
         tabs.select("main", false)
-        assertEquals(required, BottomTabs(context).applyTo(original))
+        assertEquals(required, BottomTabs(context, hardSlim = false).applyTo(original))
         assertTrue(required.all { tabs.editor.value.locked(it) })
         tabs.reset()
-        assertSame(original, BottomTabs(context).applyTo(original))
+        assertSame(original, BottomTabs(context, hardSlim = false).applyTo(original))
     }
 
     @Test fun invalidAndDuplicateModelsNeverCorruptTheRecognizedList() {
         tabs.applyTo()
         tabs.select("2", true)
-        val next = BottomTabs(context)
+        val next = BottomTabs(context, hardSlim = false)
         for (rows in listOf(source + source, source + listOf(null), source + BottomTab("", "空"),
             source + BottomTab("x", " "), emptyList())) {
             assertSame(rows, next.applyTo(rows))

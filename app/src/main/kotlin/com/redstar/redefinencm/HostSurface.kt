@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -21,6 +22,7 @@ import com.redstar.redefinencm.lyrics.LyricsState
 import com.redstar.redefinencm.playback.*
 import com.redstar.redefinencm.ui.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
 
 /** A foreground activity owns exactly one set of views, gestures, artwork and lyric jobs. */
 internal class HostSurface(
@@ -38,15 +40,17 @@ internal class HostSurface(
 ) : AutoCloseable {
     private val decor = activity.window.decorView as FrameLayout
     private var panel: AutoCloseable? = null
-    private val buttons by lazy(LazyThreadSafetyMode.NONE) { HostPlayerButtons(activity) }
+    private val buttons by lazy(LazyThreadSafetyMode.NONE) { HostPlayerButtons(activity, slim) }
     private val native by lazy(LazyThreadSafetyMode.NONE) { presentation ?: HostPresentation(activity) }
+    private val nativeLyrics by lazy(LazyThreadSafetyMode.NONE) { HostLyrics(activity) }
     private val transport by lazy(LazyThreadSafetyMode.NONE) { HostTransport(activity) }
-    private var metadata: TrackSnapshot? = null
+    private var metadata by mutableStateOf<TrackSnapshot?>(null)
     private var originalCover: Bitmap? = null
     private var focused by mutableStateOf(decor.hasWindowFocus())
     private var buttonState by mutableStateOf<PageButtons?>(null)
     private var checking: Job? = null
     private var buttonRefresh: Job? = null
+    private var modeObserver: AutoCloseable? = null
     private var priorOrientation: Int? = null
     private var closed = false
     private var options by mutableStateOf(Options())
@@ -62,6 +66,7 @@ internal class HostSurface(
     private var tabEditor by mutableStateOf(route.tabEditor && slimSettings)
     private var expanded by mutableStateOf(route.expanded)
     private var retry by mutableIntStateOf(0)
+    private var seekRefresh by mutableIntStateOf(0)
     private val afterFocus = Runnable { if (active && !closed && decor.hasWindowFocus()) tryPlayer() }
     private val globalLayout = ViewTreeObserver.OnGlobalLayoutListener {
         if (kind == SurfaceKind.PLAYER) tryPlayer() else if (settings && panel == null) openPanel()
@@ -135,6 +140,9 @@ internal class HostSurface(
         val media = raw?.sample?.media
         if (media == null) return display(null)
         val source = native.read()?.takeIf { it.matches(media) }
+        if (source != null && (panel as? PlayerSlot)?.activeSongPage == true && !settings && focused) {
+            native.bindIfMissing(raw.selection, source)
+        }
         val supported = if (source?.playing != null) transport.supported() else emptySet()
         val state = when {
             Action.PAUSE in supported -> Transport.PLAYING
@@ -147,16 +155,26 @@ internal class HostSurface(
             durationMs = source?.durationMs ?: media.durationMs)
         // Don't recompose the entire deck on each native layout/tick. The renderer observes
         // the timer independently; only a state or timing-availability change needs a new clock.
-        val last = track?.takeIf { it.selection == raw.selection }?.sample?.clock
-        val clock = last?.takeIf { state == it.transport && state == Transport.PLAYING &&
-            (it.positionMs != null) == (source?.positionMs != null) }
-            ?: ClockAnchor(source?.positionMs, null, 0f, state)
+        val last = track?.takeIf { it.selection == raw.selection && it.sample.media?.songId == song.songId }
+            ?.sample?.clock
+        // A confirmed native lyric tick can be available even when the separate UI timer is idle.
+        // Keep that availability for the same verified song. This anchor is not replayed as live time.
+        val duration = song.durationMs
+        val position = if (source == null) null else pausedPosition(raw, state, duration) ?: last?.positionMs?.takeIf {
+            duration == null || it <= duration
+        } ?: source.positionMs
+        val clock = ClockAnchor(position, null, 0f, state)
         val next = raw.copy(sample = raw.sample.copy(media = song, clock = clock, advertised = supported))
         display(next, source?.artwork)
     }
 
     private fun HostPresentation.Sample.matches(media: Media): Boolean {
         return songId > 0 && (media.songId ?: media.candidateSongId) == songId
+    }
+
+    private fun pausedPosition(raw: TrackSnapshot, state: Transport, duration: Long?): Long? {
+        if (state != Transport.PAUSED || raw.sample.clock.transport != Transport.PAUSED || duration == null) return null
+        return raw.sample.clock.positionMs?.takeIf { it in 0L..duration }
     }
 
     private fun display(value: TrackSnapshot?, bitmap: Bitmap? = null) {
@@ -181,7 +199,7 @@ internal class HostSurface(
         if (song == null && !settings) {
             closePanel()
         } else if (needsSession && song != null) {
-            if (panel == null) openPanel() else if (previous?.selection != value.selection || !sessionSeen) refreshButtons()
+            if (panel == null) openPanel() else if (previous != value || !sessionSeen) refreshButtons()
         }
     }
 
@@ -196,7 +214,7 @@ internal class HostSurface(
             // Re-read the host on this main-thread turn. Never replay a failed business call.
             refreshPresentation()
             if (!current()) return@launch
-            transport.submit(action, target)
+            if (transport.submit(action, target) && action == Action.SEEK) seekRefresh++
             if (needsSession && key == track?.selection && !unsafeToCover()) refreshPresentation()
         }
     }
@@ -224,7 +242,8 @@ internal class HostSurface(
     private fun requestButton(expected: PageButtons, action: PageAction, fromLyrics: Boolean) {
         val key = expected.selection
         fun current() = needsSession && !settings && fromLyrics == expanded && key == track?.selection &&
-            expected == buttonState && (panel as? PlayerSlot)?.activeSongPage == true && !unsafeToCover()
+            buttonState?.stillAllows(expected, action) == true &&
+            (panel as? PlayerSlot)?.activeSongPage == true && !unsafeToCover()
         if (!expected.allows(action) || checking?.isActive == true || !current()) return
         checking = scope.launch {
             if (!verifySelection(expected.controller) || !current()) return@launch
@@ -239,7 +258,7 @@ internal class HostSurface(
                 val submitted = buttons.request(item, expected, action, fromLyrics)
                 if (!needsSession || key != track?.selection) return@guarded
                 refreshButtons()
-                if (submitted && (action == PageAction.FAVORITE || action == PageAction.MODE)) {
+                if (submitted && (action == PageAction.FAVORITE || action == PageAction.MODE && modeObserver == null)) {
                     // Asynchronous store changes may not request layout. Bound this follow-up
                     // to one gesture; normal resync uses existing layout/focus/session events.
                     buttonRefresh?.cancel()
@@ -282,6 +301,7 @@ internal class HostSurface(
                 if (!settings) buttonState = readButtons()
             }) { Content(slot::bars) }) return@guarded
             panel = slot
+            modeObserver = buttons.observeMode { guarded { refreshButtons() } }
             Log.d(TAG, "Player mounted in place: session=$sessionSeen")
         } else {
             if (!settings) return@guarded
@@ -301,6 +321,10 @@ internal class HostSurface(
         val item = track
         val prefs = options
         val light = !isSystemInDarkTheme()
+        // Keep the last real sample across settings/focus changes, but only collect while visible.
+        val time = item?.let { position(it, !settings && focused) }
+        val words = if (item != null && item.sample.media != null) lyricState(item, prefs, !settings)
+            else LyricsState.Missing
         if (settings) {
             SideEffect { setBars(light) }
             ModuleSettings(prefs, onChange = {
@@ -311,29 +335,14 @@ internal class HostSurface(
                 openSlim = { route.slimSettings = true; slimSettings = true },
                 showTabs = tabEditor, openTabs = { route.tabEditor = true; tabEditor = true },
                 openOriginal = if (kind == SurfaceKind.PLAYER) ::original else null)
-        } else if (item != null && item.sample.media != null) {
-            val song = checkNotNull(item.sample.media)
-            val time = position(item)
-            val state = key(item.selection, song.songId, song.embeddedLyrics, prefs.lyrics,
-                prefs.netease, prefs.ttml, prefs.translations, prefs.roman, retry) {
-                produceState<LyricsState>(if (prefs.lyrics) LyricsState.Loading else LyricsState.Missing) {
-                    if (!prefs.lyrics || item.selection.session < 0) {
-                        value = LyricsState.Missing
-                        return@produceState
-                    }
-                    value = try {
-                        lyrics.load(song.songId, song.embeddedLyrics, prefs.netease, prefs.ttml, prefs.translations, prefs.roman)
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { LyricsState.Failed }
-                }
-            }
+        } else if (item != null && item.sample.media != null && time != null) {
             val backgrounds = remember { SystemBarBackgrounds() }
             val lightBars = backgrounds.darkest?.not() ?: light
             SideEffect { setBars(lightBars) }
             CompositionLocalProvider(LocalSystemBarBackgrounds provides backgrounds) {
                 val bound = buttonState
                 val fromLyrics = expanded
-                PlayerScreen(item, cover, state.value, time, fromLyrics, prefs.motion, prefs.lyrics,
+                PlayerScreen(item, cover, words, time, fromLyrics, prefs.motion, prefs.lyrics,
                     onFullLyrics = ::full, onClose = ::back, onSettings = ::openSettings,
                     onRetry = { retry++ }, onAction = ::requestTransport,
                     onOriginal = ::original, buttons = bound,
@@ -343,34 +352,128 @@ internal class HostSurface(
     }
 
     @Composable
-    private fun position(item: TrackSnapshot): State<Long?> {
+    private fun lyricState(item: TrackSnapshot, prefs: Options, visible: Boolean): LyricsState {
+        if (!prefs.lyrics || item.selection.session <= 0) return LyricsState.Missing
+        val song = item.sample.media ?: return LyricsState.Missing
+        return key(item.selection, song.songId, song.embeddedLyrics,
+            prefs.netease, prefs.ttml, prefs.translations, prefs.roman, retry) {
+            val bound = remember { song.songId?.let(nativeLyrics::read) }
+            var loaded by remember {
+                mutableStateOf(lyrics.cached(song.songId, song.embeddedLyrics, prefs.netease,
+                    prefs.ttml, prefs.translations, prefs.roman, host = bound) ?: LyricsState.Loading)
+            }
+            LaunchedEffect(visible) {
+                // Returning from module settings doesn't reload a result for this same selection
+                // and source policy. A request still in flight is canceled while settings is open.
+                if (!visible || loaded != LyricsState.Loading) return@LaunchedEffect
+                loaded = try {
+                    // Metadata can precede the verified song object. Don't flash “no lyrics”
+                    // on that gap, and don't use a candidate ID for a cache or network lookup.
+                    if (song.songId == null && song.candidateSongId != null && song.embeddedLyrics.isNullOrEmpty()) {
+                        delay(750L)
+                    }
+                    lyrics.load(song.songId, song.embeddedLyrics, prefs.netease, prefs.ttml,
+                        prefs.translations, prefs.roman, host = bound ?: song.songId?.let(nativeLyrics::read))
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { LyricsState.Failed }
+            }
+            loaded
+        }
+    }
+
+    @Composable
+    private fun position(item: TrackSnapshot, visible: Boolean): State<Long?> {
         val owner = LocalLifecycleOwner.current
         val song = item.sample.media
-        val id = song?.songId
-        val duration = song?.durationMs
-        val playing = item.sample.clock.transport == Transport.PLAYING
+        // A candidate is just a subscription key. Both native sources check the playing ID
+        // before returning any time, and only refreshPresentation can grant network access.
+        val id = song?.songId ?: song?.candidateSongId
         val initial = item.sample.clock.positionMs
-        val visible = focused
-        return key(item.selection, id, duration) {
-            produceState(initial, owner, visible, playing, initial) {
-                value = initial
-                if (!visible || id == null || item.selection.session < 0) return@produceState
-                fun readTime() = native.positionMs(id)?.takeIf { duration == null || it <= duration }
+        if (id == null || item.selection.session <= 0) return rememberUpdatedState(initial)
+        val selection = item.selection
+        return key(selection, id) {
+            val timeline = remember { HostPosition(initial, song?.durationMs) }
+            LaunchedEffect(owner, visible) {
+                if (!visible) return@LaunchedEffect
+                fun current() = track?.takeIf {
+                    needsSession && focused && !settings && it.selection == selection &&
+                        (it.sample.media?.songId ?: it.sample.media?.candidateSongId) == id
+                }
+                fun publish(ms: Long, fromLyrics: Boolean, pausedSeek: Boolean = false,
+                    sampledAt: Long? = null, speed: Float = 1f) {
+                    val live = current() ?: return
+                    val duration = live.sample.media?.durationMs
+                    if (ms < 0 || (duration != null && ms > duration)) return
+                    val first = timeline.time.value == null
+                    val now = SystemClock.uptimeMillis()
+                    if (fromLyrics) timeline.lyricTick(ms, now, sampledAt ?: now, speed)
+                    else timeline.uiTick(ms, now, pausedSeek)
+                    // Update the snapshot only when timing has become available, so the seek
+                    // capability can recover without rebuilding the player on every lyric tick.
+                    val observed = timeline.time.value ?: return
+                    if (first && live.sample.media?.songId == null) refreshPresentation()
+                    val checked = current() ?: return
+                    if (checked.sample.media?.songId == id && checked.sample.clock.positionMs == null) {
+                        track = checked.copy(sample = checked.sample.copy(clock =
+                            checked.sample.clock.copy(positionMs = observed)))
+                    }
+                }
                 owner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    val listener = native.observePosition { songId, _ ->
-                        if (songId == id && track?.selection == item.selection) value = readTime()
+                    val lyricListener = native.observeLyricClock(id) { ms, at, speed ->
+                        publish(ms, fromLyrics = true, sampledAt = at, speed = speed)
+                    }
+                    val uiListener = native.observePosition { songId, ms ->
+                        if (songId == id) publish(ms, fromLyrics = false)
                     }
                     try {
-                        // The public tick is coarse. Read the same timer's millisecond field for
-                        // smooth lyrics; never advance it ourselves or acquire the native audio lock.
-                        do {
-                            value = readTime()
-                            if (!playing) awaitCancellation()
-                            delay(50L)
-                        } while (isActive)
-                    } finally { listener?.close() }
+                        var lastSeek = seekRefresh
+                        snapshotFlow {
+                            val sessionState = metadata?.sample?.clock?.transport
+                            val playing = (sessionState == Transport.PLAYING ||
+                                track?.sample?.clock?.transport == Transport.PLAYING) && sessionState != Transport.BUFFERING
+                            // An existing layout/session refresh can find the timer after the
+                            // initial paused probes stopped. Re-read it, never replay its anchor.
+                            Triple(playing, seekRefresh, track?.sample?.clock?.positionMs)
+                        }.collectLatest { (playing, seek, _) ->
+                            timeline.setPlaying(playing)
+                            val pausedSeek = !playing && seek != lastSeek
+                            if (seek != lastSeek) timeline.seekStarted(SystemClock.uptimeMillis())
+                            lastSeek = seek
+                            val paused = metadata?.takeIf { it.selection == selection }?.let { raw ->
+                                val sample = current()?.sample ?: return@let null
+                                pausedPosition(raw, sample.clock.transport, sample.media?.durationMs)
+                            }
+                            if (!playing && !pausedSeek && paused != null) {
+                                timeline.lyricTick(paused, SystemClock.uptimeMillis())
+                                return@collectLatest
+                            }
+                            var probes = 0
+                            var unchanged = 0
+                            while (current() != null && (playing || probes++ < 3)) {
+                                val wait = timeline.lyricFreshFor(SystemClock.uptimeMillis())
+                                // Normally the native song-keyed callbacks deliver the high-rate
+                                // clock. Only supplement the older/coarse timer while they are idle.
+                                if (wait == 0L || !playing) {
+                                    val before = timeline.time.value
+                                    native.positionMs(id)?.let { publish(it, fromLyrics = false, pausedSeek = pausedSeek) }
+                                    unchanged = if (timeline.time.value != before) 0 else (unchanged + 1).coerceAtMost(3)
+                                }
+                                delay(when {
+                                    !playing -> 150L
+                                    wait > 0 -> wait
+                                    unchanged >= 3 -> 250L
+                                    else -> 50L
+                                })
+                            }
+                        }
+                    } finally {
+                        timeline.setPlaying(false)
+                        uiListener?.close()
+                        lyricListener?.close()
+                    }
                 }
             }
+            timeline.time
         }
     }
 
@@ -381,6 +484,17 @@ internal class HostSurface(
     }
 
     private fun original() = guarded {
+        if ((panel as? PlayerSlot)?.activeSongPage == true) {
+            track?.sample?.media?.songId?.let { id ->
+                native.positionMs(id)?.let { tick ->
+                    val item = track ?: return@let
+                    val paused = metadata?.takeIf { it.selection == item.selection }?.let { raw ->
+                        pausedPosition(raw, item.sample.clock.transport, item.sample.media?.durationMs)
+                    }
+                    transport.restoreProgress(id, paused ?: tick)
+                }
+            }
+        }
         route.playback = false
         route.slimSettings = false
         slimSettings = false
@@ -429,6 +543,8 @@ internal class HostSurface(
     private fun closePanel() {
         val window = panel ?: return
         panel = null
+        modeObserver?.close()
+        modeObserver = null
         clearButtons()
         reading?.cancel()
         originalCover = null

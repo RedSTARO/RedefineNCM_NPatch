@@ -2,6 +2,7 @@ package com.redstar.redefinencm
 
 import android.app.Activity
 import android.app.Application
+import android.app.Instrumentation
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.widget.FrameLayout
@@ -25,7 +26,18 @@ import org.robolectric.shadows.ShadowApplication
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class NcmModuleTest {
-    private val hooks = mutableMapOf<String, XposedInterface.Hooker>()
+    private val hooks = mutableMapOf<Method, XposedInterface.Hooker>()
+    private fun hook(name: String) = hooks.entries.single { it.key.name == name }.value
+
+    // API 35 has three execStartActivity overloads. Require each once, while still
+    // checking the exact set and count of lifecycle and session observers.
+    private fun assertHooks(vararg observers: String, launchGuard: Boolean = true) {
+        val launches = hooks.keys.filter { it.name == "execStartActivity" }.toSet()
+        val expected = if (launchGuard) Instrumentation::class.java.declaredMethods
+            .filter { it.name == "execStartActivity" }.toSet() else emptySet()
+        assertEquals(expected, launches)
+        assertEquals(observers.sorted(), (hooks.keys - launches).map { it.name }.sorted())
+    }
     private val application = RuntimeEnvironment.getApplication()
     private var owner = HOST
     private val host = object : Application() {
@@ -61,7 +73,8 @@ class NcmModuleTest {
         } as T
 
     private fun load(version: Long = SUPPORTED_BUILD, failLocal: Boolean = false,
-                     mainProcess: String = owner, process: String = mainProcess, playbackApi: Boolean = true) {
+                     mainProcess: String = owner, process: String = mainProcess, playbackApi: Boolean = true,
+                     framework: String = "test") {
         val loader = object : ClassLoader(NcmModuleTest::class.java.classLoader) {
             override fun loadClass(name: String): Class<*> {
                 if (name == "$HOST_CODE.service.MainProcessPlayService") {
@@ -85,12 +98,13 @@ class NcmModuleTest {
         module.attachFramework(dispatch<XposedInterface> { name, args ->
             when (name) {
                 "getModuleApplicationInfo" -> application.applicationInfo
-                "getFrameworkName", "getFrameworkVersion" -> "test"
+                "getFrameworkName" -> framework
+                "getFrameworkVersion" -> "test"
                 "hook" -> {
-                    val target = (args.single() as Method).name
+                    val target = args.single() as Method
                     dispatch<XposedInterface.HookBuilder> { action, params ->
                         check(action == "intercept")
-                        if (failLocal && target == "setActive") throw HookFailedError("unavailable")
+                        if (failLocal && target.name == "setActive") throw HookFailedError("unavailable")
                         assertNull(hooks.put(target, params.single() as XposedInterface.Hooker))
                         dispatch<XposedInterface.HookHandle> { event, _ ->
                             check(event == "unhook")
@@ -122,7 +136,7 @@ class NcmModuleTest {
         }
     }
 
-    private fun create(proceed: () -> Any?) = hooks.getValue("callApplicationOnCreate").intercept(
+    private fun create(proceed: () -> Any?) = hook("callApplicationOnCreate").intercept(
         dispatch<XposedInterface.Chain> { action, args ->
             when (action) {
                 "getArg" -> { assertEquals(0, args.single()); host }
@@ -138,13 +152,14 @@ class NcmModuleTest {
         val result = Any()
         assertSame(result, create {
             calls++
-            assertEquals(setOf("newApplication", "callApplicationOnCreate", "release", "setActive"), hooks.keys)
+            assertHooks("newApplication", "callApplicationOnCreate", "release", "setActive")
             assertEquals(0, host.registrations)
             result
         })
         assertEquals(1, calls)
         assertEquals(1, host.registrations)
-        assertTrue("resume fallback must follow successful creation", hooks.containsKey("callActivityOnResume"))
+        assertHooks("newApplication", "callApplicationOnCreate", "release", "setActive",
+            "callActivityOnResume", "callActivityOnNewIntent")
         create { null }
         assertEquals(1, host.registrations)
     }
@@ -154,7 +169,7 @@ class NcmModuleTest {
         var calls = 0
         create { calls++; null }
         assertEquals(1, calls)
-        assertEquals(setOf("newApplication", "callApplicationOnCreate", "callActivityOnResume", "callActivityOnNewIntent"), hooks.keys)
+        assertHooks("newApplication", "callApplicationOnCreate", "callActivityOnResume", "callActivityOnNewIntent")
         assertEquals(1, host.registrations)
     }
 
@@ -166,7 +181,7 @@ class NcmModuleTest {
             val activity = controller.get()
             val result = Any()
             var calls = 0
-            fun resume(proceed: () -> Any?) = hooks.getValue("callActivityOnResume").intercept(
+            fun resume(proceed: () -> Any?) = hook("callActivityOnResume").intercept(
                 dispatch<XposedInterface.Chain> { action, args ->
                     when (action) {
                         "getArg" -> { assertEquals(0, args.single()); activity }
@@ -187,17 +202,30 @@ class NcmModuleTest {
     @Test fun anotherVersionCanObserveTheUiWithoutAssumingItsLayout() {
         load(SUPPORTED_BUILD + 1)
         assertEquals(42, create { 42 })
-        assertTrue(hooks.containsKey("callActivityOnResume"))
+        assertHooks("newApplication", "callApplicationOnCreate", "release", "setActive",
+            "callActivityOnResume", "callActivityOnNewIntent")
         assertEquals(1, host.registrations)
     }
 
     @Test fun renamedApplicationWithDeclaredMainProcessOnlyGetsUiAndMediaObservers() {
         owner = "example.music"
         load(88L, mainProcess = "example.player")
-        assertEquals(setOf("callApplicationOnCreate"), hooks.keys)
+        assertHooks("callApplicationOnCreate", launchGuard = BuildConfig.HARD_SLIM)
         create { null }
-        assertEquals(setOf("callApplicationOnCreate", "callActivityOnResume", "callActivityOnNewIntent", "release", "setActive"), hooks.keys)
+        assertHooks("callApplicationOnCreate", "callActivityOnResume", "callActivityOnNewIntent", "release", "setActive")
         assertEquals(1, host.registrations)
+    }
+
+    @Test fun originalPackageCanRegisterStartupCompatibilityInNPatch() {
+        owner = HOST_CODE
+        load(framework = "NPatch")
+        assertHooks("newApplication", "callApplicationOnCreate", launchGuard = BuildConfig.HARD_SLIM)
+    }
+
+    @Test fun originalPackageUnderAnotherFrameworkOnlyGetsUiAndMediaObservers() {
+        owner = HOST_CODE
+        load()
+        assertHooks("callApplicationOnCreate", launchGuard = BuildConfig.HARD_SLIM)
     }
 
     @Test fun secondaryProcessRegistersNothing() {

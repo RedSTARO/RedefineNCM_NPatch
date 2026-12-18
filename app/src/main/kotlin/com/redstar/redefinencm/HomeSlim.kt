@@ -59,6 +59,7 @@ private val homeTypes = buildMap {
 private val protectedHomeTypes = listOf("PLAYLIST", "SONG", "MUSIC_CALENDAR", "TOPLIST", "DRAGON_BALL",
     "BLOCK_BALL", "PLAYABLE_RESOURCE", "STYLE_RCMD", "ARTIST_NEW", "QUICK_FLASH_FM")
 private val homeTypeHints = mapOf("LISTEN_LIVE" to HomeCard.Live, "MLOG" to HomeCard.Mlog,
+    "SHORT_VIDEO" to HomeCard.Mlog, "SHORTVIDEO" to HomeCard.Mlog, "LOOK_LIVE" to HomeCard.Live,
     "PODCAST" to HomeCard.Podcast, "VOICELIST" to HomeCard.Audio, "FUN_CLUB" to HomeCard.Karaoke,
     "HOT_TOPIC" to HomeCard.Topic, "DIVINATION" to HomeCard.Fortune, "CLUB_HOUSE" to HomeCard.Club)
 private val homeTitleHints = mapOf("直播" to HomeCard.Live, "短视频" to HomeCard.Mlog,
@@ -73,6 +74,7 @@ private fun JSONObject.blockedHomeCard(gates: SlimGates): Boolean {
     fun type(key: String) = (opt(key) as? String)?.takeIf { it.length in 1..80 }?.uppercase().orEmpty()
     val style = type("showType")
     if (style.isBlank()) return false // Same prerequisite as the host's single-block parser.
+    if (blockedHomeSection(gates)) return true
     val identifiers = listOf(type("blockCode"), type("blockId"), style)
     for (id in identifiers) {
         homeTypes[id]?.let { return hit(it, "模块类型：$id") }
@@ -90,6 +92,7 @@ private fun JSONObject.blockedHomeCard(gates: SlimGates): Boolean {
     for (text in listOf(opt("blockName"), heading)) {
         if (text !is String || text.length !in 1..32) continue
         if ("歌单" in text || "歌曲" in text || "新歌" in text || "专辑" in text || "排行榜" in text) return false
+        if (text.contains("Mlog", ignoreCase = true)) return hit(HomeCard.Mlog, "栏目匹配词：Mlog")
         for ((word, card) in homeTitleHints) {
             if (word in text) return hit(card, "栏目匹配词：$word")
         }

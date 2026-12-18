@@ -38,11 +38,14 @@ class AndroidPlaybackPort(
         val queueId = state?.activeQueueItemId?.takeUnless { it == MediaSession.QueueItem.UNKNOWN_ID.toLong() }
         // Don't re-read the metadata bundle on a playback state notification for the same item.
         val unchanged = previousForStateUpdate?.takeIf { it.queueItemId == queueId }?.media
+        // A stopped UI timer may be many seconds behind when the user pauses. Keep only
+        // the fixed pause position, never a running session clock or session commands.
+        val paused = state?.state == PlaybackState.STATE_PAUSED
         return Sample(
             media = unchanged ?: controller.metadata?.toMedia(verifiedMusicIds),
             queueItemId = queueId,
             clock = ClockAnchor(
-                positionMs = if (metadataOnly) null else state?.position?.takeIf { it >= 0 },
+                positionMs = if (metadataOnly && !paused) null else state?.position?.takeIf { it >= 0 },
                 sampledAtMs = if (metadataOnly) null else state?.lastPositionUpdateTime?.takeIf { it > 0 },
                 speed = if (metadataOnly) 0f else state?.playbackSpeed ?: 0f,
                 transport = when (state?.state) {

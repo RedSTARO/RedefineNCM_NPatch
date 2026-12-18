@@ -64,6 +64,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -200,54 +201,57 @@ internal fun AutoHideMiniPlayerController(
             },
             label = "FullLyricControllerTransform",
         ) { expanded ->
-            if (expanded) {
-                FullLyricControlConsole(
-                    player = player,
-                    nowPlaying = nowPlaying,
-                    occurrence = occurrence,
-                    hasPosition = hasPosition,
-                    accentPalette = accentPalette,
-                    forceOpaqueSurfaces = forceOpaqueSurfaces,
-                    compact = adaptive,
-                    seekInteractionSource = seekInteractionSource,
-                    modifier = Modifier.verticalScroll(controlsScroll),
-                    onReveal = ::reveal,
-                    onCollapse = ::collapse,
-                    onSeek = { targetPosition ->
-                        reveal()
-                        player.seekTo(targetPosition)
-                    },
-                    onPrevious = {
-                        reveal()
-                        player.seekToPrevious()
-                    },
-                    onPlayPause = {
-                        reveal()
-                        player.togglePlayPause()
-                    },
-                    onNext = {
-                        reveal()
-                        player.seekToNext()
-                    },
-                )
-            } else if (showCollapsedWhenHidden) {
-                CollapsedProgressController(
-                    media = media,
-                    hasMedia = hasMedia,
-                    hasPosition = hasPosition,
-                    isPlaying = isPlaying,
-                    position = position,
-                    totalDuration = totalDuration,
-                    progress = progress,
-                    accentPalette = accentPalette,
-                    forceOpaqueSurface = forceOpaqueSurfaces,
-                    onReveal = ::reveal,
-                    onTogglePlayPause = if (nowPlaying.canToggle) player::togglePlayPause else null,
-                    onPrevious = if (nowPlaying.canPrevious) player::seekToPrevious else null,
-                    onNext = if (nowPlaying.canNext) player::seekToNext else null,
-                    fillHostWidth = collapsedHostFillsWidth || adaptive,
-                    reducedMotion = reducedMotion,
-                )
+            // Cancel a drag or press from the old song without reopening a collapsed island.
+            key(player.selection) {
+                if (expanded) {
+                    FullLyricControlConsole(
+                        player = player,
+                        nowPlaying = nowPlaying,
+                        occurrence = occurrence,
+                        hasPosition = hasPosition,
+                        accentPalette = accentPalette,
+                        forceOpaqueSurfaces = forceOpaqueSurfaces,
+                        compact = adaptive,
+                        seekInteractionSource = seekInteractionSource,
+                        modifier = Modifier.verticalScroll(controlsScroll),
+                        onReveal = ::reveal,
+                        onCollapse = ::collapse,
+                        onSeek = { targetPosition ->
+                            reveal()
+                            player.seekTo(targetPosition)
+                        },
+                        onPrevious = {
+                            reveal()
+                            player.seekToPrevious()
+                        },
+                        onPlayPause = {
+                            reveal()
+                            player.togglePlayPause()
+                        },
+                        onNext = {
+                            reveal()
+                            player.seekToNext()
+                        },
+                    )
+                } else if (showCollapsedWhenHidden) {
+                    CollapsedProgressController(
+                        media = media,
+                        hasMedia = hasMedia,
+                        hasPosition = hasPosition,
+                        isPlaying = isPlaying,
+                        position = position,
+                        totalDuration = totalDuration,
+                        progress = progress,
+                        accentPalette = accentPalette,
+                        forceOpaqueSurface = forceOpaqueSurfaces,
+                        onReveal = ::reveal,
+                        onTogglePlayPause = if (nowPlaying.canToggle) player::togglePlayPause else null,
+                        onPrevious = if (nowPlaying.canPrevious) player::seekToPrevious else null,
+                        onNext = if (nowPlaying.canNext) player::seekToNext else null,
+                        fillHostWidth = collapsedHostFillsWidth || adaptive,
+                        reducedMotion = reducedMotion,
+                    )
+                }
             }
         }
     }
@@ -348,13 +352,10 @@ private fun FullLyricControlConsole(
             onNext = onNext,
         )
         val isFavorite = player.isFavorite
-        val shuffleEnabled = player.shuffleEnabled
-        val modeLabel = player.playModeLabel ?: strings.shuffle
         // Both island layouts restart the idle timer, but only the host changes the state.
         val onFavorite: (Boolean) -> Unit = { onReveal(); player.favorite() }
         val onQueue = { onReveal(); player.openQueue() }
         val onComments = { onReveal(); player.openComments() }
-        val onShuffle: (Boolean) -> Unit = { onReveal(); player.changeMode() }
         val actionContainer = accentPalette.quietContainer.copy(
             alpha = if (forceOpaqueSurfaces) 1f else 0.94f,
         )
@@ -409,15 +410,12 @@ private fun FullLyricControlConsole(
                     ) {
                         Icon(AppIcons.Comment, contentDescription = strings.comments)
                     }
-                    FilledIconToggleButton(
-                        checked = shuffleEnabled,
-                        onCheckedChange = onShuffle,
-                        enabled = player.canChangeMode,
+                    PlayModeButton(
+                        player = player,
+                        onReveal = onReveal,
                         modifier = Modifier.size(48.dp),
                         colors = toggleColors,
-                    ) {
-                        Icon(if (shuffleEnabled) AppIcons.ShuffleOn else AppIcons.Shuffle, modeLabel)
-                    }
+                    )
                 }
             }
             return@Column
@@ -489,10 +487,9 @@ private fun FullLyricControlConsole(
             ) {
                 Icon(AppIcons.Comment, contentDescription = strings.comments)
             }
-            FilledIconToggleButton(
-                checked = shuffleEnabled,
-                onCheckedChange = onShuffle,
-                enabled = player.canChangeMode,
+            PlayModeButton(
+                player = player,
+                onReveal = onReveal,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -500,12 +497,7 @@ private fun FullLyricControlConsole(
                 shape = ButtonGroupDefaults.connectedTrailingButtonShape,
                 interactionSource = shuffleInteraction,
                 colors = toggleColors,
-            ) {
-                Icon(
-                    imageVector = if (shuffleEnabled) AppIcons.ShuffleOn else AppIcons.Shuffle,
-                    contentDescription = modeLabel,
-                )
-            }
+            )
         }
     }
 }

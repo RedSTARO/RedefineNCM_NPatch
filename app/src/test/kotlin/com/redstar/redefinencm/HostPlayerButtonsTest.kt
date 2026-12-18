@@ -1,16 +1,19 @@
 package com.redstar.redefinencm
 
 import android.app.Activity
+import android.os.Looper
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.RelativeLayout
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.state.ToggleableState
+import com.leejlredstar.redefinencm.kmp.ui.component.playModeIcon
 import com.netease.cloudmusic.meta.MusicInfo
 import com.netease.cloudmusic.utils.lw
 import com.redstar.redefinencm.lyrics.LyricsRepository
@@ -31,6 +34,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** The fixture deliberately contains NO native buttons, click listeners or transport commands.
@@ -61,12 +65,13 @@ class HostPlayerButtonsTest {
     }
 
     class Player : Base() {
+        val supportFragmentManager = Any()
         fun tb() { calls += "toggle" }
         fun c6() { calls += "previous" }
         fun o3() { calls += "next" }
         private var q1: Any? = null
         val component = Component()
-        fun blockComments() { q1 = Any() }
+        fun installCommentClickAnalytics() { q1 = Any() }
         fun og() = component
         protected fun tf(source: m1) { calls += "star:${source.name}" }
         fun Zj(lyrics: Boolean) { calls += "comments:$lyrics" }
@@ -101,6 +106,7 @@ class HostPlayerButtonsTest {
     @After fun close() {
         lw.debounce = false
         surface.close()
+        pm0.c.store = null
         owner.pause().stop().destroy()
     }
 
@@ -138,7 +144,10 @@ class HostPlayerButtonsTest {
     private fun checkDeck() {
         val nodes = mount()
         assertEquals(ToggleableState.Off, nodes.node("喜欢").config[SemanticsProperties.ToggleableState])
-        assertEquals(ToggleableState.Off, nodes.node("列表循环").config[SemanticsProperties.ToggleableState])
+        assertEquals(Role.Button, nodes.node("列表循环").config[SemanticsProperties.Role])
+        assertNull(nodes.node("列表循环").config.getOrNull(SemanticsProperties.ToggleableState))
+        assertEquals("切换播放模式", nodes.node("列表循环").config[SemanticsActions.OnClick].label)
+        assertNull(nodes.node("列表循环").config.getOrNull(SemanticsActions.OnLongClick))
         for (label in listOf("喜欢", "播放队列", "评论", "列表循环")) nodes.action(label)()
         assertEquals(listOf("star:Vinyl", "queue", "comments:false", "cycle", "hint"), calls)
         assertEquals(false, state().favorite)
@@ -173,6 +182,37 @@ class HostPlayerButtonsTest {
     @Test @Config(qualifiers = "zh-rCN-w900dp-h430dp-land-mdpi")
     fun landscapeKeepsAllFourActionsIndependentOfTransport() = checkDeck()
 
+    private fun checkShuffleDeck() {
+        control.playMode = PlayMode.SHUFFLE.value
+        val nodes = mount()
+        val longPress = nodes.node("随机播放").config[SemanticsActions.OnLongClick]
+        assertEquals("打开随机播放设置", longPress.label)
+        checkNotNull(longPress.action)()
+        assertEquals(listOf("shuffle-settings"), calls)
+        nodes.action("随机播放")()
+        assertEquals(listOf("shuffle-settings", "cycle", "hint"), calls)
+        assertFalse(route.native || route.settings)
+    }
+
+    @Test fun shuffleLongPressOpensOnlyTheHostSheet() = checkShuffleDeck()
+
+    @Test @Config(qualifiers = "zh-rCN-w900dp-h430dp-land-mdpi")
+    fun landscapeShuffleLongPressOpensOnlyTheHostSheet() = checkShuffleDeck()
+
+    @Test fun shuffleSettingsRequireLiveShuffleAndTheSameOccurrence() {
+        for (mode in PlayMode.entries) {
+            control.playMode = mode.value
+            assertEquals(mode == PlayMode.SHUFFLE, state().allows(PageAction.SHUFFLE_SETTINGS))
+        }
+        control.playMode = PlayMode.SHUFFLE.value
+        val expected = state()
+        assertFalse(reader.request(item.copy(selection = key.copy(occurrence = 2)), expected, PageAction.SHUFFLE_SETTINGS, false))
+        control.playMode = PlayMode.LIST_LOOP.value
+        assertFalse(reader.request(item, expected, PageAction.SHUFFLE_SETTINGS, false))
+        assertFalse(reader.request(item, state(), PageAction.SHUFFLE_SETTINGS, false))
+        assertTrue(calls.isEmpty())
+    }
+
     private fun checkIsland() {
         operator.isStar = true
         control.playMode = 2
@@ -181,7 +221,10 @@ class HostPlayerButtonsTest {
         val bounds = labels.map { nodes.node(it).boundsInRoot }
         assertTrue(bounds.zipWithNext().all { (a, b) -> a.right <= b.left && a.center.y == b.center.y })
         assertEquals(ToggleableState.On, nodes.node("已喜欢").config[SemanticsProperties.ToggleableState])
-        assertEquals(ToggleableState.On, nodes.node("随机播放").config[SemanticsProperties.ToggleableState])
+        assertEquals(Role.Button, nodes.node("随机播放").config[SemanticsProperties.Role])
+        checkNotNull(nodes.node("随机播放").config[SemanticsActions.OnLongClick].action)()
+        assertEquals(listOf("shuffle-settings"), calls)
+        calls.clear()
         labels.forEach { nodes.action(it)() }
         assertEquals(listOf("star:Lyric", "queue", "comments:true", "cycle", "hint"), calls)
         assertTrue(route.expanded)
@@ -221,19 +264,105 @@ class HostPlayerButtonsTest {
         assertTrue(calls.isEmpty())
     }
 
-    @Test fun commentDebounceThirdPartyAndResourceInterceptorsStayInForce() {
+    @Test fun everyKnownModeHasItsOwnVectorSilhouette() {
+        val vectors = PlayMode.entries.map(::playModeIcon)
+        assertEquals(PlayMode.entries.size, vectors.map { it.root }.distinct().size)
+        assertEquals("Repeat", playModeIcon(PlayMode.LIST_LOOP).name)
+        assertEquals("RepeatOne", playModeIcon(PlayMode.SINGLE_LOOP).name)
+        assertEquals("Shuffle", playModeIcon(PlayMode.SHUFFLE).name)
+        assertEquals("Infinite", playModeIcon(PlayMode.INFINITE).name)
+    }
+
+    @Test fun modeObservationIsPostedDeduplicatedAndRemovedOnClose() {
+        val store = object : wc2.l {
+            val observers = mutableListOf<(Any) -> Unit>()
+            override fun a(listener: (Any) -> Unit) { observers += listener }
+            override fun b(listener: (Any) -> Unit) { observers.remove(listener) }
+            override fun k0(): Any = activity.page
+            fun commit(value: Int) {
+                control.playMode = value
+                observers.forEach { it(k0()) }
+            }
+        }
+        pm0.c.store = store
+        val commits = mutableListOf<PlayMode?>()
+        val observer = checkNotNull(reader.observeMode { commits += state().mode })
+        val main = shadowOf(Looper.getMainLooper())
+        store.commit(PlayMode.LIST_LOOP.value)
+        main.idle()
+        assertTrue(commits.isEmpty())
+        store.commit(PlayMode.SHUFFLE.value)
+        store.commit(PlayMode.SINGLE_LOOP.value)
+        assertTrue("Do not run under the store's read lock", commits.isEmpty())
+        main.idle()
+        assertEquals(listOf(PlayMode.SINGLE_LOOP), commits)
+        store.commit(PlayMode.INFINITE.value)
+        observer.close()
+        observer.close()
+        main.idle()
+        assertEquals(listOf(PlayMode.SINGLE_LOOP), commits)
+        assertTrue(store.observers.isEmpty())
+    }
+
+    @Test fun commentDebounceAndThirdPartyInterceptionStayInForce() {
         val expected = state()
         fun request() = reader.request(item, expected, PageAction.COMMENTS, false)
         lw.debounce = true
-        request()
+        assertFalse(request())
         lw.debounce = false
         activity.song.intercepted = true
-        request()
-        activity.song.intercepted = false
-        activity.blockComments()
-        assertFalse(state().canComment)
         assertFalse(request())
         assertTrue(calls.isEmpty())
+    }
+
+    @Test fun nativeCommentClickAnalyticsDoesNotDisableVinylComments() {
+        activity.installCommentClickAnalytics()
+        mount().action("评论")()
+        assertEquals(listOf("comments:false"), calls)
+    }
+
+    @Test fun nativeCommentClickAnalyticsDoesNotDisableLyricComments() {
+        activity.installCommentClickAnalytics()
+        mount(lyrics = true).action("评论")()
+        assertEquals(listOf("comments:true"), calls)
+    }
+
+    @Test fun commentClickSurvivesAnUnrelatedModeAndFavoriteUpdateDuringVerification() {
+        val comment = mount().action("评论")
+        val gate = CompletableDeferred<Boolean>()
+        verify = { gate.await() }
+        comment()
+        operator.isStar = true
+        control.playMode = PlayMode.SINGLE_LOOP.value
+        surface.discovered() // publish the unrelated state changes before verification completes
+        gate.complete(true)
+        assertEquals(listOf("comments:false"), calls)
+    }
+
+    @Test fun commentClickRechecksNativeVisibilityEvenBeforeUiRefresh() {
+        val expected = state()
+        operator.isStar = true
+        control.playMode = PlayMode.SINGLE_LOOP.value
+        assertTrue(reader.request(item, expected, PageAction.COMMENTS, false))
+        flags.commitHide = true
+        assertFalse(reader.request(item, expected, PageAction.COMMENTS, false))
+        assertEquals(listOf("comments:false"), calls)
+    }
+
+    @Test fun musicCommentChoiceStillBlocksDisplayAndInFlightClick() {
+        val slim = SlimStore(activity)
+        val guarded = HostPlayerButtons(activity, slim)
+        val expected = checkNotNull(guarded.read(item))
+        assertTrue(expected.canComment)
+        slim.setChoice(56, true)
+        val blocked = checkNotNull(guarded.read(item))
+        assertFalse(blocked.canComment)
+        assertTrue(blocked.canOpenQueue)
+        assertFalse(guarded.request(item, expected, PageAction.COMMENTS, false))
+        assertTrue(calls.isEmpty())
+        slim.setChoice(56, false)
+        assertTrue(guarded.request(item, expected, PageAction.COMMENTS, false))
+        assertEquals(listOf("comments:false"), calls)
     }
 
     @Test fun incompleteModeApiDoesNotPartiallySwitchOrDisableQueue() {

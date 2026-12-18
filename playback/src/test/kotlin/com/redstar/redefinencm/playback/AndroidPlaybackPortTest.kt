@@ -60,6 +60,13 @@ class AndroidPlaybackPortTest {
             assertNull(sample.clock.positionMs)
             assertTrue(sample.advertised.isEmpty())
             assertThrows(IllegalStateException::class.java) { port.send(Action.PAUSE, null) }
+            shadowOf(controller).setPlaybackState(PlaybackState.Builder()
+                .setState(PlaybackState.STATE_PAUSED, 42_539, 1f).setActions(PlaybackState.ACTION_PLAY).build())
+            val paused = port.read()
+            assertEquals(42_539L, paused.clock.positionMs)
+            assertNull(paused.clock.sampledAtMs)
+            assertTrue(paused.advertised.isEmpty())
+            assertThrows(IllegalStateException::class.java) { port.send(Action.PLAY, null) }
         } finally { session.release() }
     }
 

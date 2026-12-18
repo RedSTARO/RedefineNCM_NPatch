@@ -19,9 +19,9 @@ import top.nkbe.nza.zip.ZipFile;
 import top.nkbe.nza.zip.ZipMaker;
 
 /**
- * Rebuilds an entry-hook NPatch archive for the renamed package. The host manifest keeps its
+ * Rebuilds an entry-hook NPatch archive for the selected package. The host manifest keeps its
  * original appComponentFactory name; NPatch's classes2.dex supplies the shadowing shim. The
- * signed original APK remains untouched and is linked as assets/npatch/origin.apk.
+ * supplied host (official or trimmed) is linked as assets/npatch/origin.apk.
  */
 public final class CoexistEntry {
     private static final String ORIGINAL = "com.netease.cloudmusic";
@@ -53,15 +53,15 @@ public final class CoexistEntry {
         return names;
     }
 
-    private static NodeVisitor visit(NodeVisitor writer, String tag, Map<String, String> names) {
+    private static NodeVisitor visit(NodeVisitor writer, String tag, Map<String, String> names, boolean coexist) {
         return new NodeVisitor(writer) {
             @Override public NodeVisitor child(String ns, String name) {
-                return visit(super.child(ns, name), name, names);
+                return visit(super.child(ns, name), name, names, coexist);
             }
 
             @Override public void attr(String ns, String name, int id, int type, Object value) {
                 if (ANDROID.equals(ns)) {
-                    if (value instanceof String text) {
+                    if (coexist && value instanceof String text) {
                         if (GUARDS.contains(name) || ("name".equals(name) && PERMISSION_TAGS.contains(tag))) {
                             value = names.getOrDefault(text, text);
                         } else if ("taskAffinity".equals(name) && !text.isEmpty() && !text.startsWith(":")) {
@@ -80,24 +80,25 @@ public final class CoexistEntry {
         };
     }
 
-    private static byte[] manifest(byte[] xml) throws IOException {
-        var names = declarations(xml);
+    private static byte[] manifest(byte[] xml, boolean coexist) throws IOException {
+        var names = coexist ? declarations(xml) : Map.<String, String>of();
         var writer = new AxmlWriter();
         new AxmlReader(xml).accept(new AxmlVisitor(writer) {
             @Override public NodeVisitor child(String ns, String name) {
-                return visit(super.child(ns, name), name, names);
+                return visit(super.child(ns, name), name, names, coexist);
             }
         });
         return writer.toByteArray();
     }
 
-    private static void assemble(File client, File staged, File result) throws IOException {
+    private static void assemble(File client, File staged, File result, byte[] trimmedManifest,
+                                 boolean coexist) throws IOException {
         // Recreate NPatch's linked archive with its own writer: ordinary ZIP repacking would
         // expand or invalidate the virtual resources pointing into the byte-exact original.
         try (var source = new ZipFile(client); var patch = new ZipFile(staged); var out = new ZipMaker(result)) {
             try (var in = patch.getInputStream(patch.getEntryNonNull(MANIFEST))) {
                 out.putNextEntry(MANIFEST);
-                out.write(manifest(in.readAllBytes()));
+                out.write(manifest(trimmedManifest == null ? in.readAllBytes() : trimmedManifest, coexist));
                 out.closeEntry();
             }
             for (String name : new String[]{
@@ -115,7 +116,7 @@ public final class CoexistEntry {
                 out.closeEntry();
             }
             // Entry-hook mode keeps the original classes out of the outer archive. NPatch loads
-            // them from the signed original linked at assets/npatch/origin.apk.
+            // them from the host linked at assets/npatch/origin.apk.
             var original = out.putNextHostEntry(ORIGIN, source);
             for (var entry : source.getEntries()) {
                 String name = entry.getName();
@@ -126,9 +127,18 @@ public final class CoexistEntry {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length != 6 && args.length != 7) {
+            throw new IllegalArgumentException("Expected host, stage, result, keystore, alias, package and optional manifest");
+        }
         File result = new File(args[2]);
         if (result.exists()) throw new IOException("Output must be new");
-        assemble(new File(args[0]), new File(args[1]), result);
+        String packageName = args[5];
+        if (!TARGET.equals(packageName) && !ORIGINAL.equals(packageName)) {
+            throw new IllegalArgumentException("Unsupported package: " + packageName);
+        }
+        assemble(new File(args[0]), new File(args[1]), result,
+            args.length == 7 ? java.nio.file.Files.readAllBytes(java.nio.file.Path.of(args[6])) : null,
+            TARGET.equals(packageName));
         char[] password = System.getenv("RNCM_STORE_PASS").toCharArray();
         try {
             var keyStore = KeyStore.getInstance(new File(args[3]), password);

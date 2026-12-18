@@ -7,6 +7,7 @@
  */
 package com.redstar.redefinencm.lyrics
 
+import com.redstar.redefinencm.HostLyricPayload
 import com.redstar.redefinencm.amll.AMLL_SUPPLEMENT_TOLERANCE_MS
 import com.redstar.redefinencm.amll.buildAmllLyricDocument
 import com.redstar.redefinencm.amll.lyric.LyricParser
@@ -39,7 +40,7 @@ internal object LyricDecoder {
             }
             return ttml(keyed)
         }
-        return backend(lrc = text, yrc = text, json = null)
+        return backend(lrc = text, yrc = text, supplement = null)
     }
 
     fun ttml(text: String): LyricsState.Timed {
@@ -58,21 +59,32 @@ internal object LyricDecoder {
         val yrc = json.lyric("yrc")
         val lrc = json.lyric("lrc")
         if (yrc.isBlank() && lrc.isBlank()) return null
-        return backend(lrc, yrc, json)
+        return backend(lrc, yrc) { json.lyric(it) }
+    }
+
+    /** Reuse the native view's already loaded strings without re-encoding them as JSON. */
+    fun host(payload: HostLyricPayload): LyricsState = backend(payload.lrc, payload.yrc) { name ->
+        when (name) {
+            "tlyric" -> payload.lrcTranslation
+            "ytlrc" -> payload.yrcTranslation
+            "romalrc" -> payload.lrcRoman
+            "yromalrc" -> payload.yrcRoman
+            else -> ""
+        }
     }
 
     private fun JSONObject.lyric(name: String): String {
         return optJSONObject(name)?.opt("lyric") as? String ?: ""
     }
 
-    private fun backend(lrc: String, yrc: String, json: JSONObject?): LyricsState {
-        val wordSource = if (json == null) cleanLines(yrc) else cleanOptional(yrc)
+    private fun backend(lrc: String, yrc: String, supplement: ((String) -> String)?): LyricsState {
+        val wordSource = if (supplement == null) cleanLines(yrc) else cleanOptional(yrc)
         val words = if (wordSource.isEmpty()) emptyList() else LyricParser.parseYrc(wordSource)
         val useWords = words.hasPrimaryTimedLine() && validTimeline(words) &&
             words.any { line -> line.words.any { it.endTimeMs > it.startTimeMs } }
         val lineSource = when {
             useWords -> ""
-            json == null -> wordSource
+            supplement == null -> wordSource
             else -> cleanLines(lrc)
         }
         val lines = if (useWords) words else parseLrc(lineSource)
@@ -86,14 +98,14 @@ internal object LyricDecoder {
                 .joinToString("\n")
             return when {
                 plain.isNotEmpty() -> LyricsState.Plain(plain)
-                (json != null && yrc.isNotBlank()) || wordSource.lineSequence().any { wordTag.containsMatchIn(it) } ->
+                (supplement != null && yrc.isNotBlank()) || wordSource.lineSequence().any { wordTag.containsMatchIn(it) } ->
                     LyricsState.Failed
                 else -> LyricsState.Missing
             }
         }
-        if (json == null) return timed(lines)
-        val translations = json.supplement("tlyric", "ytlrc".takeIf { useWords })
-        val romans = json.supplement("romalrc", "yromalrc".takeIf { useWords })
+        if (supplement == null) return timed(lines)
+        val translations = supplements(supplement, "tlyric", "ytlrc".takeIf { useWords })
+        val romans = supplements(supplement, "romalrc", "yromalrc".takeIf { useWords })
         return timed(lines.map { line ->
             line.copy(
                 translatedLyric = translations.nearest(line.startTimeMs),
@@ -139,10 +151,10 @@ internal object LyricDecoder {
         return lines.dropLast(1) + last.copy(words = listOf(word))
     }
 
-    private fun JSONObject.supplement(fallback: String, preferred: String?): TreeMap<Long, String> {
+    private fun supplements(get: (String) -> String, fallback: String, preferred: String?): TreeMap<Long, String> {
         val result = TreeMap<Long, String>()
         for (name in listOfNotNull(preferred, fallback)) {
-            val raw = cleanOptional(lyric(name))
+            val raw = cleanOptional(get(name))
             if (raw.isEmpty()) continue
             val lines = parseLrc(raw).ifEmpty { LyricParser.parseYrc(raw) }
             if (!validTimeline(lines) || lines.groupingBy { it.startTimeMs }.eachCount().values.any { it > 64 }) continue

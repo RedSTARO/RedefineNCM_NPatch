@@ -34,9 +34,11 @@ internal fun installBottomTabs(loader: ClassLoader, gates: SlimGates, tabs: Bott
             for (row in source) {
                 if (row == null || !info.isInstance(row)) return@replaceArgs null
                 val id = code.invoke(row) as? String ?: return@replaceArgs null
-                if (id !in tabCodes) return@replaceArgs null
                 val label = (title.invoke(row) as? String)?.trim().orEmpty().ifEmpty { id }
-                rows[row] = BottomTab(id, label)
+                val tab = BottomTab(id, label)
+                // Only accept a new route if it is explicitly excluded before indexing.
+                if (id !in tabCodes && !(tab.mediaCode && tabs.excluded(tab))) return@replaceArgs null
+                rows[row] = tab
             }
             if (rows.values.none { it.id == "main" } || rows.values.none { it.id == "mine" }) return@replaceArgs null
             val filtered = tabs.filter(source, rows::get)

@@ -45,6 +45,22 @@ internal class HostTransport(private val activity: Activity) {
         bar.takeIf { it.isEnabled && !it.isIndeterminate && it.min == 0 && it.max > 0 && it.max == player?.duration() }
     }
 
+    // The hidden native page can stop drawing progress until the next service tick. Refresh
+    // only its presentation when handing it back, never call qb (which would seek the engine).
+    @MainThread
+    fun restoreProgress(songId: Long, position: Long) {
+        attempt {
+            val bar = seekBar() ?: return@attempt
+            if (position !in 0L..bar.max.toLong()) return@attempt
+            val current = host.getMethod("getCurrentMusic")
+            val song = current.invoke(activity) ?: return@attempt
+            if (current.returnType.getMethod("getFilterMusicId").invoke(song) != songId) return@attempt
+            val label = host.superclass!!.getDeclaredMethod("ka", Integer.TYPE).apply { isAccessible = true }
+            bar.progress = position.toInt()
+            label.invoke(activity, bar.progress)
+        }
+    }
+
     @MainThread
     fun supported(): Set<Action> = buildSet {
         toggleAction()?.let { add(it) }

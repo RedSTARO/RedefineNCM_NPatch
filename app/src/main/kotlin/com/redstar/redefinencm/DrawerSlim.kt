@@ -27,12 +27,15 @@ private enum class Shortcut(val key: String, val label: String, vararg val words
     Theme("theme", "个性装扮", "个性装扮"), Ring("ring", "彩铃", "彩铃"),
     Game("game", "游戏中心", "游戏中心", "我的游戏"), Karaoke("karaoke", "K 歌", "K歌", "歌房"),
     Live("live", "直播", "直播"), Book("book", "听书", "听书", "有声书"),
+    Mlog("mlog", "短视频与 Mlog", "短视频", "Mlog"),
     Podcast("podcast", "播客与电台", "播客", "电台"), Follow("follow", "我的关注", "我的关注"),
     Community("community", "社区动态", "我的动态", "云圈"), SignIn("sign_in", "签到", "签到"),
     Applet("applet", "音乐小程序"),
+    Devices("devices", "车载、蓝牙与投屏入口"), Timer("timer", "定时关闭"),
 }
 
 private val drawerKinds = mapOf(
+    "CLOCK_PLAY" to Shortcut.Timer,
     "VIP" to Shortcut.Vip, "CLOUD_SHELL_CENTER" to Shortcut.Shell, "CREATOR_CENTER" to Shortcut.Creator,
     "TICKET" to Shortcut.Ticket, "STORE" to Shortcut.Shop, "COLOR_RING" to Shortcut.Ring,
     "THEME" to Shortcut.Theme, "DISCOUNT_COUPON" to Shortcut.Coupon, "SHARE_APP" to Shortcut.Share,
@@ -49,7 +52,12 @@ private fun SlimGates.dropShortcut(drawer: Boolean, known: Shortcut?, code: Stri
     else blocked("mine.${target.key}", "我的", target.label, evidence)
     if (known != null) return hit(known, "入口类型：$code")
     val text = name()?.takeIf { it.length in 1..24 }?.filterNot(Char::isWhitespace) ?: return false
+    if (text in setOf("蓝牙设备", "蓝牙连接", "车载模式", "车载音乐", "投屏", "音乐投屏", "连接设备")) {
+        return hit(Shortcut.Devices, "设备工具入口")
+    }
+    if (text == "定时关闭") return hit(Shortcut.Timer, "定时关闭入口")
     if (protectedLabels.any { it in text }) return false
+    if (text == "视频") return hit(Shortcut.Mlog, "入口名称：视频")
     for (target in Shortcut.entries) for (word in target.words) {
         if (text.contains(word, ignoreCase = true)) return hit(target, "入口匹配词：$word")
     }
@@ -113,13 +121,21 @@ private fun bindMineShortcuts(loader: ClassLoader, gates: SlimGates) {
             if (!ball.isInstance(row)) return@filterNotTo false
             val type = code.invoke(row) as? String ?: return@filterNotTo false
             val target = when (type) {
-                "BOUGHT", "PRIVATE_CLOUD", "LOCAL_MUSIC", "RECENT_PLAY", "SUBSCRIBE_PRAISE" -> return@filterNotTo false
+                "BOUGHT", "SUBSCRIBE_PRAISE" -> return@filterNotTo false
+                "PRIVATE_CLOUD", "CLOUDSONG" -> return@filterNotTo gates.off(41)
+                "LOCAL_MUSIC", "DOWNLOAD" -> return@filterNotTo gates.off(37)
+                "RECENT_PLAY" -> return@filterNotTo gates.off(36)
+                "VIP" -> Shortcut.Vip
+                "THEME" -> Shortcut.Theme
                 "DJ" -> Shortcut.Podcast
+                "MLOG", "SHORT_VIDEO" -> Shortcut.Mlog
                 "FOLLOW" -> Shortcut.Follow
                 "MUSIC_APPLET" -> Shortcut.Applet
                 else -> null
             }
-            gates.dropShortcut(false, target, type) { name.invoke(row) as? String }
+            val title = if (target == null) name.invoke(row) as? String else null
+            mineShortcutChoice(title)?.let { gates.off(it) } == true ||
+                gates.dropShortcut(false, target, type) { title }
         }
         if (kept.size == source.size || kept.isEmpty()) return value
         return constructor.newInstance(kept, resources.invoke(value), add.invoke(value), entrance.invoke(value), hide.invoke(value))
@@ -163,6 +179,7 @@ private fun bindMineResources(loader: ClassLoader, gates: SlimGates) {
                 "MINE_BANNER_ADVERTISEMENT" -> hit("banner", "横幅广告")
                 "memberBanner" -> hit("vip_banner", "会员推广横幅")
                 "lookLive" -> hit("video_live", "视频直播推荐")
+                "mlog", "shortVideo" -> hit("mlog", "短视频与 Mlog")
                 "listenLive" -> hit("audio_live", "音频直播推荐")
                 "partyLive" -> hit("party_live", "派对直播推荐")
                 else -> false

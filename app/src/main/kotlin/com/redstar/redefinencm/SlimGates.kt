@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** Hook adapters supply only bounded, non-personal feature labels. Never persist arguments. */
 internal interface SlimGates {
+    fun off(number: Int): Boolean = false
+    fun after(method: Method, intercept: (Any?, List<Any?>) -> Unit) {}
     fun blocked(id: String, group: String, title: String, evidence: String): Boolean = false
     fun before(method: Method, intercept: (Any?, List<Any?>) -> Boolean) {}
     fun override(method: Method, intercept: (Any?, List<Any?>) -> Any?) {}
@@ -42,13 +44,36 @@ internal data class SlimItem(
 }
 
 /** One registry per host process, shared between the hook threads and the two settings routes. */
-internal class SlimStore(context: Context) {
-    val bottomTabs = BottomTabs(context)
+internal class SlimStore(context: Context, val hardSlim: Boolean = BuildConfig.HARD_SLIM) {
     private val prefs = context.getSharedPreferences("com.redstar.redefinencm.slim", Context.MODE_PRIVATE)
+    private val choices = slimChoices.associateBy { it.id }
+    private val disabled = MutableStateFlow(slimChoices.filter { prefs.getBoolean("off:${it.id}", false) }
+        .mapTo(mutableSetOf()) { it.number }.toSet())
+    val disabledChoices = disabled.asStateFlow()
+    var minePage: java.lang.ref.WeakReference<MineHeader>? = null
+    fun off(number: Int) = number in disabled.value
+    val bottomTabs = BottomTabs(context, hardSlim, disabled.value)
+
+    @Synchronized fun setChoice(number: Int, blocked: Boolean) {
+        val choice = slimChoices.firstOrNull { it.number == number } ?: return
+        if (off(number) == blocked) return
+        prefs.edit().putBoolean("off:${choice.id}", blocked).apply()
+        disabled.value = if (blocked) disabled.value + number else disabled.value - number
+    }
     private val items = linkedMapOf<String, SlimItem>()
     private val state = MutableStateFlow<List<SlimItem>>(emptyList())
     val entries = state.asStateFlow()
     private val key = Regex("[a-zA-Z0-9_.-]{1,96}")
+
+    // Apply before discovery, persistence or the registry limit. Fixed exclusions are not
+    // editable preferences; a reset or an upgrade from a normal build cannot re-enable them.
+    private fun forced(id: String) = hardSlim && (id.startsWith("promo.") || when (id) {
+        "web.ad_preload", "search.start_ad", "player.ad_bubble", "player.live_bubble",
+        "home.banner", "home.promotion", "home.mlog", "home.video", "home.live", "home.artist_live",
+        "drawer.mlog", "drawer.live", "mine.mlog", "mine.live", "mine.banner", "mine.vip_banner",
+        "mine.video_live", "mine.audio_live", "mine.party_live" -> true
+        else -> false
+    })
 
     init {
         val values = prefs.all
@@ -56,7 +81,7 @@ internal class SlimStore(context: Context) {
             if (!name.startsWith("item:") || value !is String || value.length > 480) continue
             val id = name.removePrefix("item:")
             val parts = value.split('\n')
-            if (!key.matches(id) || parts.size != 3 || items.size >= LIMIT) continue
+            if (!key.matches(id) || forced(id) || parts.size != 3 || items.size >= LIMIT) continue
             items[id] = SlimItem(id, parts[0], parts[1], parts[2], values["off:$id"] == true, false)
         }
         publish()
@@ -67,6 +92,9 @@ internal class SlimStore(context: Context) {
     }
 
     @Synchronized fun record(id: String, group: String, title: String, evidence: String): Boolean {
+        if (forced(id)) return true
+        if (choices.containsKey(id)) return off(choices.getValue(id).number)
+        if (parentChoice(id)?.let(::off) == true || (id == "web.ad_preload" && off(44))) return true
         val old = items[id]
         if (old?.seen == true && (old.evidence == evidence || old.evidence.contains(evidence))) return old.blocked
         if (old == null && (items.size >= LIMIT || !key.matches(id))) return false
@@ -89,6 +117,7 @@ internal class SlimStore(context: Context) {
     }
 
     @Synchronized fun setBlocked(id: String, blocked: Boolean) {
+        choices[id]?.let { return setChoice(it.number, blocked) }
         val old = items[id] ?: return
         if (old.blocked == blocked) return
         prefs.edit().putBoolean("off:$id", blocked).apply()
@@ -98,6 +127,8 @@ internal class SlimStore(context: Context) {
 
     @Synchronized fun reset() {
         val edit = prefs.edit()
+        for (choice in slimChoices) edit.remove("off:${choice.id}")
+        disabled.value = emptySet()
         for ((id, item) in items) {
             if (item.blocked) {
                 edit.remove("off:$id")
@@ -117,6 +148,7 @@ internal class HookGates(
     private val register: (Method, XposedInterface.Hooker) -> Unit,
 ) : SlimGates {
     private val targets = mutableSetOf<Method>()
+    override fun off(number: Int) = store.off(number)
     override fun blocked(id: String, group: String, title: String, evidence: String) =
         store.record(id, group, title, evidence)
 
@@ -128,6 +160,14 @@ internal class HookGates(
         if (method.declaringClass.classLoader == null || Modifier.isAbstract(method.modifiers) ||
             Modifier.isNative(method.modifiers) || !targets.add(method)) return
         attempt { register(method, callback) }
+    }
+
+    override fun after(method: Method, intercept: (Any?, List<Any?>) -> Unit) {
+        bind(method) { chain ->
+            val original = chain.proceed()
+            attempt { intercept(chain.thisObject, chain.args) }
+            original
+        }
     }
 
     override fun before(method: Method, intercept: (Any?, List<Any?>) -> Boolean) {

@@ -3,6 +3,8 @@ package com.leejlredstar.redefinencm.kmp.ui.icon
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.vector.group
@@ -61,8 +63,23 @@ object AppIcons {
     val Shuffle: ImageVector by lazy {
         symbol("Shuffle", "M560-160v-80h104L537-367l57-57 126 126v-102h80v240H560Zm-344 0-56-56 504-504H560v-80h240v240h-80v-104L216-160Zm151-377L160-744l56-56 207 207-56 56Z")
     }
-    val ShuffleOn: ImageVector by lazy {
-        symbol("ShuffleOn", "M120-40q-33 0-56.5-23.5T40-120v-720q0-33 23.5-56.5T120-920h720q33 0 56.5 23.5T920-840v720q0 33-23.5 56.5T840-40H120Zm440-120h240v-240h-80v102L594-424l-57 57 127 127H560v80Zm-344 0 504-504v104h80v-240H560v80h104L160-216l56 56Zm151-377 56-56-207-207-56 56 207 207Z")
+    val Repeat: ImageVector by lazy {
+        classic("Repeat", "M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z")
+    }
+    val RepeatOne: ImageVector by lazy {
+        classic("RepeatOne", "M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2zM13 15V9h-1l-2 1v1h1.5v4z")
+    }
+    val HeartPulse: ImageVector by lazy {
+        outlined("HeartPulse", "M12 20s-9-5.7-9-11a4.5 4.5 0 0 1 9-1a4.5 4.5 0 0 1 9 1c0 5.3-9 11-9 11z M8 12h2l1.25-2 1.5 4 1.25-2H16")
+    }
+    val CenterFocus: ImageVector by lazy {
+        classic("CenterFocus", "M3 9V3h6v2H5v4zm12-6h6v6h-2V5h-4zm6 12v6h-6v-2h4v-4zm-12 6H3v-6h2v4h4zm3-13a4 4 0 1 1 0 8 4 4 0 0 1 0-8z")
+    }
+    val PlaylistPlay: ImageVector by lazy {
+        classic("PlaylistPlay", "M3 6h13v2H3zm0 4h13v2H3zm0 4h8v2H3zm11-1l7 4-7 4v-8z", autoMirror = true)
+    }
+    val Infinite: ImageVector by lazy {
+        outlined("Infinite", "M12 12C10 9.5 8.7 7.5 6.5 7.5a4.5 4.5 0 0 0 0 9c2.2 0 3.5-2 5.5-4.5s3.3-4.5 5.5-4.5a4.5 4.5 0 0 1 0 9c-2.2 0-3.5-2-5.5-4.5z")
     }
     val QueueMusic: ImageVector by lazy {
         symbol("QueueMusic", "M640-160q-50 0-85-35t-35-85q0-50 35-85t85-35q11 0 21 1.5t19 6.5v-328h200v80H760v360q0 50-35 85t-85 35ZM120-320v-80h320v80H120Zm0-160v-80h480v80H120Zm0-160v-80h480v80H120Z", autoMirror = true)
@@ -184,6 +201,12 @@ private fun classic(name: String, pathData: String, autoMirror: Boolean = false)
         autoMirror = autoMirror,
     ).apply {
         addPath(pathData = addPathNodes(pathData), fill = SolidColor(Color.Black))
+    }.build()
+
+private fun outlined(name: String, pathData: String): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+        addPath(pathData = addPathNodes(pathData), stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
     }.build()
 
 private fun symbol(name: String, pathData: String, autoMirror: Boolean = false): ImageVector =

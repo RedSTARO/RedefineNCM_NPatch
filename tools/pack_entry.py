@@ -66,8 +66,9 @@ def check_origin(apk, entry, host):
 
 
 class Builder:
-    def __init__(self, tmp, password):
+    def __init__(self, tmp, password, target):
         self.tmp = tmp
+        self.target = target
         self.bt = tool_home(ROOT / '.local/sdk', 'ANDROID_HOME', 'ANDROID_SDK_ROOT') / 'build-tools/37.0.0'
         jdk = tool_home(WORK / 'jdk21', 'JAVA21_HOME', 'JAVA_HOME')
         java = jdk / 'bin' / ('java' + EXE)
@@ -100,7 +101,7 @@ class Builder:
         info = self.badging(path)
         package = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", info)
         require(package, f'Unexpected {label} package')
-        expected = {'host': HOST, 'module': MODULE, 'output': TARGET}[label]
+        expected = {'host': HOST, 'module': MODULE, 'output': self.target}[label]
         require(package[1] == expected, f'Wrong {label} package')
         if label != 'module':
             require(package[2] == CODE and package[3] == VERSION, f'Wrong {label} version')
@@ -118,8 +119,12 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--keystore', type=Path, default=ROOT / '.local/signing/release.p12')
     parser.add_argument('--alias', default='redefinencm')
+    parser.add_argument('--original-package', action='store_true',
+                        help=f'Keep {HOST} instead of using the coexistence ID {TARGET}')
+    parser.add_argument('--hard-slim', action='store_true', help='Trim the embedded host; requires a -PhardSlim=true module')
     parser.add_argument('--overwrite', action='store_true')
     args = parser.parse_args()
+    target = HOST if args.original_package else TARGET
 
     password = os.environ.get('RNCM_STORE_PASS')
     require(password, 'Set RNCM_STORE_PASS for the signing keystore')
@@ -136,7 +141,7 @@ def main():
 
     with tempfile.TemporaryDirectory(dir=WORK, prefix='entry-') as tmp_name:
         tmp = Path(tmp_name)
-        builder = Builder(tmp, password)
+        builder = Builder(tmp, password, target)
         host_info, _ = builder.check_apk(host, 'host')
         require('application-debuggable' not in host_info and 'arm64-v8a' in host_info, 'Unexpected host build')
         require(builder.signers(host) == {HOST_CERT}, 'Unexpected host signing certificate')
@@ -151,18 +156,35 @@ def main():
         stage = tmp / 'stage'
         stage.mkdir()
         builder.run(*builder.java, '-jar', npatch, '--hidelibs', '--sigbypasslv', '4',
-                    '--embed', module, '--newpackage', TARGET, '--name', 'RedefineNCM',
-                    '--npatch-keystore', '--output', stage, host)
+                     '--embed', module, '--newpackage', target, '--name', 'RedefineNCM',
+                     '--npatch-keystore', '--output', stage, host)
         staged = list(stage.glob('*.apk'))
         require(len(staged) == 1, 'Expected one NPatch stage APK')
 
         classes = tmp / 'tools'
         classes.mkdir()
-        builder.run(builder.javac, '-proc:none', '-encoding', 'UTF-8', '-cp', npatch, '-d', classes,
-                    ROOT / 'tools/CoexistEntry.java')
+        deps = [classes, npatch]
+        sources = [ROOT / 'tools/CoexistEntry.java']
+        if args.hard_slim:
+            for name, digest in [('dexlib2-2.5.2.jar', '5a5c8982d8bd7d6e3bb1a0713049e3c78b719ec32b20f6b619885cec30a0dd61'),
+                                 ('guava-33.4.6-jre.jar', '958a035b74ff6c7d0cdff9c384524b645eb618f7117b60e1ee915f9cffd0e716')]:
+                jar = WORK / name
+                require(jar.is_file() and sha(jar) == digest, f'Missing or incorrect {jar}')
+                deps.append(jar)
+            sources.append(ROOT / 'tools/HardSlim.java')
+        cp = os.pathsep.join(map(str, deps))
+        builder.run(builder.javac, '-proc:none', '-encoding', 'UTF-8', '-cp', cp, '-d', classes, *sources)
+        if args.hard_slim:
+            raw = tmp / 'raw.apk'
+            print(builder.run(*builder.java, '-Xmx800m', '-cp', cp, 'HardSlim', host, raw,
+                              staged[0], tmp / 'trim.xml').decode().strip(), flush=True)
+            host = tmp / 'slim.apk'
+            builder.run(builder.bt / ('zipalign' + EXE), '4', raw, host)
+            builder.check_apk(host, 'host')
         final = tmp / 'signed.apk'
-        builder.run(*builder.java, '-cp', os.pathsep.join(map(str, (classes, npatch))), 'CoexistEntry',
-                    host, staged[0], final, args.keystore.resolve(), args.alias, sensitive=True)
+        builder.run(*builder.java, '-cp', cp, 'CoexistEntry', host, staged[0], final,
+                     args.keystore.resolve(), args.alias, target,
+                     *([tmp / 'trim.xml'] if args.hard_slim else []), sensitive=True)
 
         output_info, output_package = builder.check_apk(final, 'output')
         require(output_package[2] == CODE and output_package[3] == VERSION, 'Unexpected output version')
@@ -175,8 +197,8 @@ def main():
             require({n for n in names if re.fullmatch(r'classes\d*\.dex', n)} == {'classes.dex', 'classes2.dex'},
                     'Expected only NPatch entry-hook outer DEX files')
             config = json.loads(z.read('assets/npatch/config.json'))
-            require(config.get('newPackage') == TARGET and config.get('sigBypassLevel') == 4,
-                    'Wrong NPatch package or signature bypass level')
+            require(config.get('newPackage') == target and config.get('sigBypassLevel') == 4,
+                     'Wrong NPatch package or signature bypass level')
             require(config.get('hideLibs') is True and config.get('debuggable') is False,
                     'Expected hideLibs and a non-debuggable NPatch configuration')
             require(config.get('appComponentFactory') == 'androidx.core.app.CoreComponentFactory',

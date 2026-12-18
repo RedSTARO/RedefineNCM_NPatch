@@ -1,6 +1,6 @@
 # 网易云音乐 9.6.43 · 本机集成与复核
 
-只嵌入 `:app`（`com.redstar.redefinencm`），不安装到设备。下载件、临时文件及结果放在被 Git 忽略的 `.local/integration/`。输出为 **RedefineNCM**，独立安装 ID `com.redstar.redefinencm.music`。该版本由项目独立签名，并非网易官方发行。第三方内容的分发需另行授权。
+只嵌入 `:app`（`com.redstar.redefinencm`），打包脚本不安装到设备。下载件、临时文件及结果放在被 Git 忽略的 `.local/integration/`。输出为 **RedefineNCM**，默认独立安装 ID 为 `com.redstar.redefinencm.music`。集成包使用独立签名，并非网易官方发行。第三方内容的分发需另行授权。
 
 > **流程状态**：2026-12-15 已在 Android 17 ARM64 真机（23116PN5BC）通过冷启动验收的路径是 **NPatch build 876 entry-hook + `--hidelibs --sigbypasslv 4` + `NcmModule` 内置 NIS 兼容钩子**，见下节。本文其余部分从“选择宿主”开始的 `integrate.py`、`pack`、`verify` 和 0.2.0 发布复核属于旧的 NPatch 857 / level 0 流程；该流程仍会被网易易盾在真实宿主上拦截，仅用于审计历史产物，不能作为可启动构建。
 
@@ -14,6 +14,8 @@
 python tools/pack_entry.py --npatch-jar .local/integration/jar-v1.1.0-876-release.jar --host .local/integration/official.apk --module .local/integration/RedefineNCM-0.2.0-module-release.apk --output .local/integration/RedefineNCM-0.2.0-NCM-9.6.43-arm64-entryhook.apk --keystore .local/signing/release.p12 --alias redefinencm
 python tools/check_startup.py -s <ADB序列号>
 ```
+
+如需用原安装 ID `com.netease.cloudmusic` 测试，给同一打包命令加 `--original-package` 并选择不同的输出文件名。该模式保留宿主原有的 Provider authorities、自定义权限和任务归属；内嵌模块的 ID 不变。冷启动检查也加 `--original-package`，脚本会先区分集成包与未修改的官方版。原包名构建与官方版签名不同，不能覆盖安装或同时安装；若设备上已有官方版，正常卸载会清除其本地数据，请先备份并确认，或继续使用默认共存包。
 
 `pack_entry.py` 重建外层 APK 时保留原版 `androidx.core.app.CoreComponentFactory` 名称，并由 NPatch 的 `classes2.dex` 提供同名 shim；外层只含 NPatch 自己的 `classes.dex` 和 `classes2.dex`，宿主 DEX 从内嵌的已签名 `origin.apk` 加载，因此不再需要 `--injectdex` 和引导辅助类重定位。NPatch 使用 `--sigbypasslv 4 --hidelibs`：Seccomp 会处理原生 raw syscall，使 `libpoison` 读取到原版 APK 的签名块；级别 2/3 分别存在 `getPackageInfo` 钩子缺失或改写 `libnesec` 代码触发额外检测的问题，不能作为这条路径的替代。
 

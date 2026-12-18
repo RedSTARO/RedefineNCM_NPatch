@@ -7,6 +7,22 @@ import org.json.JSONArray
 
 internal data class BottomTab(val id: String, val label: String) {
     val required get() = id == "main" || id == "mine"
+    val mediaCode get() = when (id) {
+        "look", "mlog", "video", "shortvideo", "short_video", "live" -> true
+        else -> false
+    }
+    val mediaFeed get() = !required && (mediaCode || label == "直播" || label == "视频" ||
+        label == "短视频" || label.equals("Mlog", ignoreCase = true))
+    val choice: Int? get() = when {
+        required -> null
+        id == "search" -> 19
+        label == "笔记" || id == "social" -> 15
+        id == "follow" || id == "publish" -> 18
+        id == "look" || id == "live" || label == "直播" -> 17
+        mediaFeed -> 16
+        id == "voice" && label == "播客" -> 54
+        else -> null
+    }
 }
 
 internal data class TabRule(val allowList: Boolean = false, val selected: Set<String> = emptySet()) {
@@ -24,14 +40,18 @@ internal data class TabEditor(
 }
 
 /** Freeze the active rule until a new process: the pager and navigation can read at different times. */
-internal class BottomTabs(context: Context) {
+internal class BottomTabs(context: Context, val hardSlim: Boolean = BuildConfig.HARD_SLIM,
+                          private val disabled: Set<Int> = emptySet()) {
     private val prefs = context.getSharedPreferences("com.redstar.redefinencm.tabs", Context.MODE_PRIVATE)
     private val idPattern = Regex("[a-zA-Z0-9_.:-]{1,96}")
     private val active = runCatching {
         TabRule(prefs.getBoolean("allow", false), prefs.getStringSet("selected", null).orEmpty().toSet())
     }.getOrDefault(TabRule())
-    private val state = MutableStateFlow(TabEditor(load(), active, active))
+    private val state = MutableStateFlow(TabEditor(editable(load()), active, active))
     val editor = state.asStateFlow()
+
+    fun excluded(tab: BottomTab) = (hardSlim && tab.mediaFeed) || tab.choice in disabled
+    private fun editable(tabs: List<BottomTab>) = tabs.filterNot(::excluded)
 
     private fun valid(tabs: List<BottomTab>) = tabs.size in 1..24 && tabs.distinctBy { it.id }.size == tabs.size &&
         tabs.all { idPattern.matches(it.id) && it.label.length in 1..48 && it.label.isNotBlank() && !it.label.any(Char::isISOControl) }
@@ -58,8 +78,8 @@ internal class BottomTabs(context: Context) {
         val tabs = try { source.map { row -> row?.let(read) ?: return source } }
             catch (_: Exception) { return source } catch (_: LinkageError) { return source }
         if (!valid(tabs)) return source
-        observe(tabs)
-        val keep = tabs.indices.filter { active.keeps(tabs[it]) }
+        observe(editable(tabs))
+        val keep = tabs.indices.filter { !excluded(tabs[it]) && active.keeps(tabs[it]) }
         if (keep.isEmpty() || keep.size == source.size) return source
         return keep.mapTo(ArrayList()) { source[it] }
     }

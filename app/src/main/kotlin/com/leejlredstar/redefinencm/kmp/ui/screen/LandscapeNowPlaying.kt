@@ -70,6 +70,7 @@ import com.leejlredstar.redefinencm.kmp.i18n.strings
 import com.leejlredstar.redefinencm.kmp.player.PlatformPlayer
 import com.leejlredstar.redefinencm.kmp.ui.component.ExpressiveLayout
 import com.leejlredstar.redefinencm.kmp.ui.component.NowPlayingUiState
+import com.leejlredstar.redefinencm.kmp.ui.component.PlayModeButton
 import com.leejlredstar.redefinencm.kmp.ui.component.formatPlaybackClock
 import com.leejlredstar.redefinencm.kmp.ui.component.inPlaybackPane
 import com.leejlredstar.redefinencm.kmp.ui.component.rememberSeekDragState
@@ -272,10 +273,11 @@ private fun LandscapeTransport(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LandscapeToggle(
-            if (player.shuffleEnabled) AppIcons.ShuffleOn else AppIcons.Shuffle,
-            player.playModeLabel ?: strings.shuffle,
-            player.shuffleEnabled, player.canChangeMode, small, { player.changeMode() },
+        PlayModeButton(
+            player = player,
+            modifier = Modifier.size(PlayerButtonSize),
+            colors = landscapeToggleColors(),
+            iconSize = small,
         )
         // Waiting replaces only transport. Mode and favorite are player-page actions, not
         // MediaController commands, and must keep their slots even on the narrowest deck.
@@ -319,14 +321,17 @@ private fun LandscapeToggle(
         onCheckedChange = onCheckedChange,
         enabled = enabled,
         modifier = Modifier.size(PlayerButtonSize),
-        colors = IconButtonDefaults.iconToggleButtonColors(
-            contentColor = SecondaryWhite,
-            checkedContentColor = PlayerWhite,
-            checkedContainerColor = PlayerWhite.copy(alpha = 0.15f),
-            disabledContentColor = PlayerWhite.copy(alpha = 0.28f),
-        ),
+        colors = landscapeToggleColors(),
     ) { Icon(icon, label, Modifier.size(size)) }
 }
+
+@Composable
+private fun landscapeToggleColors() = IconButtonDefaults.iconToggleButtonColors(
+    contentColor = SecondaryWhite,
+    checkedContentColor = PlayerWhite,
+    checkedContainerColor = PlayerWhite.copy(alpha = 0.15f),
+    disabledContentColor = PlayerWhite.copy(alpha = 0.28f),
+)
 
 @Composable
 private fun LandscapeIconButton(
